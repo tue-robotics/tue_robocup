@@ -192,11 +192,26 @@ preconditions (e.g. holding an object) and its effects:
 
 ## 4. Order of work
 
-1. Connect the detector to the object list (section 5). Fine-tuning on the announced objects comes later.
-2. Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people. Done, see 5c.
-3. Execute one step at a time with feedback.
-4. Step results (variables) and the missing actions.
-5. A world-state query for planning; plan the three commands together for the interleaving bonus.
+One list, worked one item at a time: every item starts with a design session (grill with docs), is built in small
+increments that are each checked before the next, and is finished before the next item starts. P items are perception
+(research note [vlm-or-llm.md](vlm-or-llm.md)), L items the local model. An item comes after the items it needs.
+
+| # | Item | Needs | State |
+|---|---|---|---|
+| 1 | Connect the detector to the object list (section 5). | | Done |
+| 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
+| 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Designed, 3a in progress |
+| P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
+| P2 | A classifier that matches object crops against the official pictures, behind `ed.classify` (vlm-or-llm 4.3, stage 2). | P1 | |
+| P3 | YOLOE-26 prompted from the object list (5b; vlm-or-llm 4.3, stage 1). | P1 | |
+| 4 | Values between steps, bounded "for each", and the missing actions (count, compare, greet a described person, relay). | 3; P2-P3 to test object commands beyond the 14 objects COCO names | |
+| 5 | A world-state query for planning; plan the three commands together for the interleaving bonus. | 4, P2-P3 | |
+| L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). | | |
+| L2 | Measure local planners on the command table on HERO, with perception running (Q23). | L1, 5 | |
+| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops. | L1 | |
+| 6 | Sub-goals after an inspection (Q16, increment 4). | 5, P2-P3 | |
+| 7 | Pick and Place: goal facts and a greedy scheduler (vlm-or-llm 5.2); PDDL when the Finals need it. | 6, P4 | |
+| P5 | Fine-tune a detector on labels made by P2. | P2 | |
 
 ## 4.1. First list of bottlenecks toward "GPSR runs every challenge"
 
@@ -208,7 +223,23 @@ preconditions (e.g. holding an object) and its effects:
 6. Detector vocabulary. COCO names 14 of our 42 impuls objects, so 28 can't be detected.
 7. Execution reliability. Navigation hangs that never return (what we saw) and pick-up failures. Steps need timeouts and clear failure reports.
 8. Continuous behaviours such as following, waiting for a door, or "all objects" loops don't fit a fixed list of steps.
-9. Where the LLM runs at the competition. claude_code is for development, a plan takes about 5 s, and venue internet is uncertain. < it should run locally. A smaller LLM. Would this be a problem or there are capable models for this (so they can plan and interact on closed-loop setting)? We have a good 4060RTX GPU.>
+9. Where the LLM runs at the competition. claude_code is for development, a plan takes about 5 s, and venue internet is uncertain. < it should run locally. A smaller LLM. Would this be a problem or there are capable models for this (so they can plan and interact on closed-loop setting)? We have a good GPU: an RTX 4090 Laptop GPU with 16 GB.>
+
+## 4.2. Working rules for this feature
+
+- **Design first.** Every item starts with a design session (grill with docs). Decisions go into a table in this file
+  (5, 5c, 5d), terms into GLOSSARY.md, hard-to-reverse decisions into `adr/`.
+- **Small increments.** Each increment is tested (unit tests and the mock robot harness; sim runs by hand, not in CI)
+  and reviewed before the next.
+- **Standard shapes.** A closed list or structure (reasons, states, facts, actions, message fields) follows what robotics
+  standardised or the state of the art uses, and says which: e.g. outcomes follow actionlib's status plus result codes
+  (move_base_flex, MoveIt), facts follow PDDL predicates. Where no standard exists, say so and stay mappable to the
+  nearest one.
+- **Readable code.** Every function has a short docstring; parsing functions and output structures get an example.
+  Names say what they hold in the words of the glossary (`person_took_it`, `unconfigured_action`), not `res`.
+- **Branches and commits.** Branches are `feature/llm` and are listed in `challenge_gpsr/scripts/checkout_llm_branches.sh`.
+  Commit messages start with the item of section 4: `[LLM-3a]`, `[LLM-4]`, `[LLM-P2]`, `[LLM-L1]`.
+- **Build** with `tue-make <package> --no-deps`.
 
 ## 5. Detector labels and the object list (implemented)
 
@@ -301,7 +332,7 @@ picks the entity that fits when it sees what is there. The planner never names a
 | Q13 | Every action that takes a person finds a described person the same way; the find and follow bugs that defeated this were fixed. |
 | Q14 | One matching rule (`robot_smach_states/util/entity_descriptions.py`), case- and order-insensitive, with unit tests. |
 | Q15 | The dummy people recognition in simulation reports fixed people from a parameter, so sim tests repeat. |
-| Q16 | Long-term architecture: (f) hybrid (research note `docs/research/hierarchical-task-planning.md`), in increments: 1. honest outcomes, 2. replan a failed step, 3. values between steps and bounded "for each", 4. sub-goals after an inspection. |
+| Q16 | Long-term architecture: (f) hybrid (research note [hierarchical-task-planning.md](hierarchical-task-planning.md)), in increments: 1. honest outcomes, 2. replan a failed step, 3. values between steps and bounded "for each", 4. sub-goals after an inspection. |
 | Q17 | Pilot for long-horizon planning: the 2027 Pick and Place Challenge, with parts of existing challenges as skills (A+B hybrid). |
 | Q18 | No offline fallback for long tasks now; developers use Claude, the real robot will need a local LLM (evaluate in Q23). The NER model stays the GPSR fallback (adr/0003). |
 | Q19 | A regression harness first: recipes configured on the mock robot, no roscore, with a time limit, run in CI. Sim tests stay out of CI. |
@@ -311,6 +342,63 @@ picks the entity that fits when it sees what is there. The planner never names a
 | Q23 | Local models are chosen by measuring them on our commands (validity, correctness, latency with perception running), on the robot's GPU, not on a laptop. Not started. |
 | Q24 | Terms: **Action** (what a step does), **Skill** (an action that runs a tested state machine inside), **Sub-goal**. |
 | Q25 | The two ADRs written; rule: every new branch is `feature/llm` and goes into `checkout_llm_branches.sh`. |
+
+## 5d. Execute one step at a time with feedback (designing)
+
+Decided on 2026-11-28 (design session, four rounds), order of work item 3. Terms: GLOSSARY.md (Outcome, Reason, Replan,
+Memory, Fact, Effect); what it fixes: KNOWN_ISSUES.md #2, #3, #4, #9 to #12.
+
+**Principle.** HERO plans the whole command, runs it step by step, and judges every step itself: the action declares
+the facts that must hold afterwards (its effects), and the action server checks them, together with the skill's own
+result and a time limit. A failed step stops the plan with a reason, and the planner plans the rest of the command
+again from the outcomes and what HERO holds. The language model is called at the start and after a failure, never
+after a step that succeeded.
+
+```
+plan the whole command (LLM, one call; memory of the last commands as facts)
+  └─ step → outcome = skill result + effect facts checked + time limit
+       ├─ succeeded → next step → ... → report "Done: ..."
+       └─ failed + reason → replan the rest (LLM) or ask the user → ... → report what was done, what failed, what HERO holds
+```
+
+| # | Decision |
+|---|---|
+| 1 | Scope: honest outcomes, time limits and a reliable stop, checks after a step, the held object (#2, #4), replanning, memory (#3), an honest final report, asking for help. Out: values between steps and "for each" (item 4), a world-state query and interleaving (item 5), a local model (L1, L2). |
+| 2 | Plan the whole command, run it, and on a failure replan the rest (option A); not step by step with the LLM. A better hierarchical approach (sub-goals, checks only where needed) is item 6. |
+| 3 | What HERO holds comes from the robot's arms when a task is set up, not from the step before. |
+| 4 | Every step gets an **outcome** with a **reason** from a closed list (glossary), and what it found or holds. |
+| 5 | Memory: the last 5 commands (command, outcomes, reply, held at the end), given to the planner as compact facts. |
+| 6 | Extras in this item: an honest final report, an "ask for help" action, a reliable stop (the same mechanism as the time limits). |
+| 7 | One order of work for planning, perception and the local model (section 4), one item at a time. |
+| 8 | Checks after a step are part of the outcome and do not change the loop of 2: a check that disagrees turns "succeeded" into a failure with a reason. Gripper and world model now, the VLM later (P4), never as the only judge. |
+| 9 | A replan covers the rest of the current sub-goal; until item 6 a command is one sub-goal. Which checks run is set per action: none after say, ask, answer or inspect. |
+| 10 | Outcomes and memory go to the planner as compact facts, about one line per step, so that a small local model can use them later. |
+| 11 | Time limits per action from a fixed table in the action server (navigate 120 s, find 120 s, pick-up 180 s, place 120 s, hand-over 60 s, say 20 s, answer/ask 60 s, inspect 90 s, count/tell 90 s, guide 180 s, follow 300 s; tuned from logs). The server keeps the time and records `timeout` itself; a plan cannot set limits. |
+| 12 | Navigation made honest in two central places, `robot_skills` `base.py` (how a drive ended) and `NavigateTo` (a stop is not "arrived"; the blocked loop and `get_plan` get limits), with the same outcome names, so no challenge needs rewiring. The server records why it stopped a step. |
+| 13 | Every action's cancel asks its state machine to preempt; after a grace of 15 s the server reports `timeout` and is **busy** (refuses new tasks with a reason) until the step ends. The "sudo kill" fallback stays as the last resort. |
+| 14 | `Task.action`: the result gets typed `StepOutcome[] outcomes` (action, succeeded, reason, entity ids found or held, message) and `held` (per arm); the feedback gets the last outcome. `client.py` result numbers fixed (CONFIGURATION_FAILED was UNKNOWN). |
+| 15 | Replan on not found, unreachable, grasp failed, place failed, gripper full, person lost, no answer, timeout; never on cancelled or crashed. The counter resets when the new plan gets past the failed step (one step succeeds); at most 5 replans per command. |
+| 16 | The plan-run-replan loop lives in conversation_engine (GPSR subclasses it). With the NER parser there is no replan, but the honest report and the held object apply. GPSR's default parser becomes `llm`, NER stays the fallback. |
+| 17 | The planner may put an entity id from memory or from an outcome into a description; HERO uses that entity if the world model still has it, otherwise the rest of the description (adr/0001). |
+| 18 | `ask_for_help {sentence}`: HERO asks and waits for "done"/"yes" or a refusal; no answer in time is `no answer`. Usable in a first plan and in a replan. |
+| 19 | Reasons per action: navigate: unreachable; find: not found; pick-up: gripper full, not found, grasp failed; place: unreachable, place failed; hand-over: not found (when nobody took the object but the gripper is empty, it succeeds and says so: nobody pulls at it in simulation); guide: unreachable, person lost; follow: person lost; answer, ask, tell name: not found, no answer; count and tell: not found (a count of 0 succeeds); inspect: unreachable (an empty table succeeds); ask for help: no answer; every action: timeout, cancelled, crashed. A step that cannot be set up (unknown place or action) is `not possible`. Where a skill cannot tell reasons apart yet, it gives the general one. |
+| 20 | Built in increments, each reviewed and tested before the next (table below). |
+| 21 | Perception P1 to P3 come after this item and before item 4. |
+| 22 | The final report is built from the outcomes by templates (not by the LLM). After a failure: what the step before did, what failed and why, what HERO holds. After a success: the steps' own messages, as before. Details go to the log and the UI. |
+| 23 | Memory is a list in conversation_engine (the last 5 entries), written to the log for debugging, not read from a file. Cleared on restart, by "forget that" (the last entry) or "forget everything" (matched by the engine), and when the next command comes more than 15 minutes after the last. Not cleared between the commands of a GPSR run. |
+| 24 | Tests of replanning use a scripted planner (given plans for given inputs) with the mock robot; runs with a real LLM stay manual. A local LLM may take this role later. |
+| 25 | A step's outcome is judged by the action server against the **effects** each action declares as **facts** (`holding`, `at`, `exists` first; `on`, `in` with perception; `open` with the VLM), with the skill's result and the timer as further inputs. The fact checker is a parser-neutral module, reused later for sub-goals (item 6), Pick and Place goal facts (item 7) and VLM facts (P4). ADR 0004, written with increment 3c. |
+| 26 | A replan may ask the user a question instead of returning a plan; questions do not count as replans. |
+
+| Inc. | What | Test | State |
+|---|---|---|---|
+| 3a | Outcomes and reasons per action, the typed message, the `client.py` fix, the final report | mock robot harness | Built, in review |
+| 3b | Honest navigation, time limits, a real cancel, busy (reliable stop) | unit tests, one sim run of an existing challenge | |
+| 3c | Effect facts and the fact checker (gripper, world model); ADR 0004 | mock robot | |
+| 3d | The held object from the robot when a task is set up; gripper full (#2, #4) | harness (#4's expected failure passes) | |
+| 3e | The replan loop in conversation_engine, its budget, GPSR default `llm` | scripted planner | |
+| 3f | Memory, ids from memory (#3) | scripted planner, one sim run | |
+| 3g | Ask for help | mock robot | |
 
 ## 6. Object lists
 

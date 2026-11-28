@@ -45,6 +45,36 @@ One property in a description, with a value from a fixed list taken from the rul
 Example: category = fruit, gesture = waving, pose = sitting, clothing colour = red.
 _Avoid_: descriptor, property, tag
 
+## Running a plan
+
+**Outcome**:
+What came of one step: whether it succeeded, the reason when it did not, and what HERO found or holds afterwards.
+Example: pick-up of {category: fruit} failed, reason grasp failed, found apple-3 on the dinner table, holds nothing.
+_Avoid_: result, status
+
+**Reason**:
+Why a step did not succeed, from a fixed list: not found, unreachable, grasp failed, place failed, gripper full, person lost, no answer, not possible, timeout, cancelled, crashed.
+_Avoid_: error, error code, failure mode
+
+**Replan**:
+Plan the rest of a command again after a step failed, from the outcomes so far and what HERO holds.
+_Avoid_: retry (running the same step again), recovery
+
+**Memory**:
+What HERO keeps of the last few commands of a session (the command, its reply, the outcomes, what it held at the end), so that a new command can refer to them.
+Example: after "bring me an apple from the dinner table" failed, "a banana then?" means a banana from the dinner table.
+_Avoid_: history, context
+
+**Fact**:
+One statement about the world that HERO can check: what an arm holds, where HERO is, whether an entity that fits a description exists.
+Example: holding(left arm, apple-3); at(dinner_table).
+_Avoid_: condition, state, predicate (outside planner code)
+
+**Effect**:
+The facts that must hold after an action succeeded. HERO checks them to judge the step, whatever the skill itself says.
+Example: pick-up of the apple has the effect "holding the apple"; say has none.
+_Avoid_: postcondition, expected result
+
 ## Arena knowledge
 
 **Object list**:

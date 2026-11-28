@@ -6,13 +6,17 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | # | Issue | Kind | Planned in |
 |---|---|---|---|
 | 1 | A coke can is not recognised as a drink | Limitation (detector) | 5b: a model that names the competition objects |
-| 2 | HERO starts fetching while its gripper is full | Bug | Honest outcomes and feedback (next after people) |
-| 3 | A new command does not know the previous one | Limitation (planning) | Honest outcomes and feedback |
-| 4 | After an explicit navigate-to step HERO forgets what it holds | Bug | Honest outcomes and feedback |
+| 2 | HERO starts fetching while its gripper is full | Bug | Item 3, increment 3d (LLM_PLANNING_DISCUSSION.md 5d) |
+| 3 | A new command does not know the previous one | Limitation (planning) | Item 3, increments 3e and 3f |
+| 4 | After an explicit navigate-to step HERO forgets what it holds | Bug | Item 3, increment 3d |
 | 5 | Messages say "a food" instead of the object found | Bug (cosmetic) | Fixed in the people part |
 | 6 | Localization drifts in simulation | Limitation (known) | Not planned; sim tests judge what they validated |
 | 7 | Some tests fail without roscore, `openai`, `telegram_ros`, or are broken | Test setup | Not planned |
 | 8 | Finding a person crashed on HERO (`rightArm`) | Bug | Fixed in the people part |
+| 9 | Navigation says "arrived" when it gave up or was stopped | Bug | Item 3, increment 3b |
+| 10 | Place, hand-over, guide, follow and inspect report success when they failed | Bug | Fixed in 3a (each action); 3c adds the checks |
+| 11 | Five actions cannot be stopped; navigation and follow have no time limit | Bug | Item 3, increment 3b |
+| 12 | The action client's result numbers differ from the message | Bug | Fixed in 3a |
 
 ## 1. A coke can is not recognised as a drink
 
@@ -67,9 +71,40 @@ the part under test free of driving where possible, works around it.
 - `action_server/test/test_llm_planner.py`: 6 tests need the `openai` package.
 - `challenge_serving_drinks/test`: construction fails, `robot_smach_states.Initialize` no longer exists.
 - `challenge_final/test`: needs `telegram_ros`, which is not installed here.
+- `action_server/test`: run together with `test_grammar_test.py`, 5 tests of `test_recipe_configuration.py` fail (hand-over
+  and navigate-to a person crash with `TypeError: NoneType + str`); run on its own the file passes. Something
+  `test_grammar_test.py` sets up leaks into the later tests. Found on 2026-11-28, present before increment 3a.
 
 ## 8. Finding a person crashed on HERO (fixed)
 
 Find pointed at a found person with `robot.rightArm`, which only AMIGO has, so every successful person search through
 the action server ended with an AttributeError on HERO. It was hidden because for an unnamed person Find never
 resolved the person it found. Found in simulation; HERO now turns to the person and says so.
+
+## 9. Navigation says "arrived" when it gave up or was stopped
+
+`robot_skills/base.py` sets the local planner's status to "arrived" however the drive ended (`__doneCallback`), so a
+local planner that gives up looks like an arrival. In `robot_smach_states/navigation/navigation.py`, `NavigateTo` sends
+a stopped drive to `STOP_ANALYSIS_SUCCEED` and returns "arrived". Pick-up, place and inspect then carry on as if HERO
+were there. The blocked loop (blocked, plan again, drive) has no limit, `blocked_timeout` is stored but not used, and
+the `get_plan` call has no timeout: this is where navigation hangs that never return come from.
+
+## 10. Actions report success when they failed
+
+In the action server, place reported success also when placing failed; hand-over reported success when nobody took
+the object; guide and inspect always reported success; pick-up reported success when there was nothing to grab. The
+planner and the user were told a task succeeded that did not. Fixed in increment 3a: each of them now fails with a
+reason. Follow already failed when it lost the person, without a reason; it now says `person lost`.
+
+## 11. Steps that cannot be stopped
+
+The cancel of find, hand-over, say, count-and-tell and inspect does nothing (inspect only partly), and follow may start
+a drive that cannot be stopped. Navigation and follow have no overall time limit; arm, speech and perception waits are
+bounded (about 10 to 30 s). The action server never reports a task as cancelled: after a cancel, whatever the
+interrupted step returns becomes the result.
+
+## 12. The action client's result numbers differ from the message
+
+`action_server/client.py` (`TaskOutcome`) uses other numbers than `Task.action` (MISSING_INFORMATION 0,
+CONFIGURATION_FAILED 1, EXECUTION_FAILED 2, SUCCEEDED 3, UNKNOWN 4) and has no CONFIGURATION_FAILED, so a task that
+cannot be set up arrives as "unknown".
