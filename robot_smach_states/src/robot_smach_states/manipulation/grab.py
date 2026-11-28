@@ -3,6 +3,7 @@ from __future__ import absolute_import
 # ROS
 import PyKDL as kdl
 from pykdl_ros import VectorStamped, FrameStamped
+import numpy
 import rospy
 import smach
 import tf2_ros
@@ -17,6 +18,37 @@ from ..navigation.navigate_to_grasp import NavigateToGrasp
 from ..manipulation.grasp_point_determination import GraspPointDeterminant
 from ..util.designators.arm import ArmDesignator
 from ..util.designators.core import Designator
+
+
+def wrist_force(robot, arm):
+    """
+    The force the wrist sensor of an arm measures now, in the robot's base frame, so that readings taken with the hand
+    in different orientations can be compared (robot_skills ForceSensor.measure_force_in).
+
+    :param robot: robot_skills Robot
+    :param arm: robot_skills PublicArm
+    :return: numpy array (x, y, z) in newton, or None when the arm has no force sensor or it gave no reading
+    """
+    force_sensor = getattr(arm._arm, "parts", {}).get("force_sensor")  # the arm's own sensor, as ActiveGraspDetector
+    if force_sensor is None:
+        return None
+    return force_sensor.measure_force_in(robot.base_link_frame, robot.tf_buffer)
+
+
+def grasp_load(force_before_grasp, force_after_lifting):
+    """
+    The weight felt at the wrist because of a grasp: how much the wrist force changed between before the hand moved in
+    (touching nothing) and after lifting the object, both expressed in the robot's base frame, where the hand's own
+    weight points the same way in any hand pose (see wrist_force).
+
+    Example: before [0.4, -0.2, 7.9], after [0.4, -0.2, 8.9] -> 1.0 (an apple of about 100 g); None when a reading is
+    missing.
+
+    :return: float in newton, or None
+    """
+    if force_before_grasp is None or force_after_lifting is None:
+        return None
+    return float(numpy.linalg.norm(numpy.asarray(force_after_lifting) - numpy.asarray(force_before_grasp)))
 
 
 class PrepareEdGrasp(smach.State):
@@ -175,6 +207,11 @@ class PickUp(smach.State):
                 rospy.logerr('Transformation of goal to base failed: {0}'.format(tfe))
                 return 'failed'
 
+        # Weighing the grasp starts here, before the hand moves in: at the grasp pose itself the fingers may already
+        # touch the table or the object, which carries part of the hand's weight and spoils the reading (see grasp_load)
+        arm.gripper.grasp_load_newton = None
+        force_before_grasp = wrist_force(self.robot, arm)
+
         # Grasp
         rospy.loginfo('Start grasping')
         if not arm.send_goal(goal_bl, timeout=20, pre_grasp=True, allowed_touch_objects=[grab_entity.uuid]):
@@ -206,6 +243,9 @@ class PickUp(smach.State):
         if not arm.send_goal(goal_bl, timeout=0.0, allowed_touch_objects=[grab_entity.uuid]):
             rospy.logerr('Failed retract')
         arm.wait_for_motion_done()
+        rospy.sleep(0.5)  # let the arm settle before weighing
+        arm.gripper.grasp_load_newton = grasp_load(force_before_grasp, wrist_force(self.robot, arm))
+        rospy.loginfo("Weight felt at the wrist after the grasp: {} N".format(arm.gripper.grasp_load_newton))
         self.robot.base.force_drive(-0.125, 0, 0, 2.0)
 
         # Define the pose of the object relative to the gripper (which made contact at grasp_framestamped)

@@ -31,6 +31,10 @@ class Gripper(RobotPart):
         self.offset = None
         # TODO: remove occupied by, an interface should be stateless. Store this information elsewhere.
         self._occupied_by = None
+        #: The weight felt at the wrist during the last grasp, in newton: the wrist force after lifting the object minus
+        #: the force just before closing (robot_smach_states Grab). None when it was not measured (no force sensor).
+        #: Example: about 1.0 for an apple of 100 g, about 0.1 when the gripper closed on nothing.
+        self.grasp_load_newton = None
 
     def send_goal(self, state: str):
         rospy.logdebug("send_goal() not implemented for {} gripper: {}".format(self.robot_name, self))

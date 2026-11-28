@@ -18,7 +18,9 @@ from tue_manipulation_msgs.msg import GraspPrecomputeAction, GraspPrecomputeGoal
 from ed.entity import Entity
 from pykdl_ros import FrameStamped
 from robot_skills.arm.gripper import ParrallelGripper, Gripper
+from robot_skills.arm.grasp_sensor import GripperMeasurement
 from robot_skills.arm.handover_detector import HandoverDetector
+from robot_skills.arm.holding import holding_from_opening_and_weight
 from robot_skills.robot_part import RobotPart
 
 # Constants for arm requirements. Note that "don't care at all" is not here, as
@@ -160,6 +162,10 @@ class PublicArm(object):
     def gripper(self) -> Gripper:
         self._test_die(hasattr(self._arm, 'gripper'), "This arm does not have a gripper")
         return self._arm.gripper
+
+    def sensed_holding(self) -> int:
+        """Whether the gripper holds an object, as the arm's sensors tell (see Arm.sensed_holding)"""
+        return self._arm.sensed_holding()
 
     # handover
     @property
@@ -333,6 +339,37 @@ class Arm(RobotPart):
             visualization_msgs.msg.Marker, queue_size=10)
 
         self.get_joint_states = get_joint_states
+
+    def sensed_holding(self) -> int:
+        """
+        Whether the gripper of this arm holds an object, as the arm's own sensors tell, without moving anything.
+
+        Uses whichever sensors this arm has (robot_skills.arm.holding):
+        - a grasp sensor in the gripper (AMIGO): its measurement;
+        - a gripper position sensor (HERO): the finger opening and the weight of the last grasp, judged with the
+          robot's calibration `skills/<arm>/grasp_check`.
+
+        A robot with other sensors overrides this method in its own arm class.
+
+        Example: HERO holding an apple -> GripperMeasurement.HOLDING; an arm without any of these sensors -> UNKNOWN
+
+        :return: GripperMeasurement.HOLDING, EMPTY or UNKNOWN
+        """
+        gripper = self.parts.get("gripper")
+        grasp_sensor = getattr(gripper, "grasp_sensor", None)
+        if grasp_sensor is not None:
+            measurement = grasp_sensor.object_in_gripper_measurement
+            if measurement.is_holding:
+                return GripperMeasurement.HOLDING
+            if measurement.is_empty:
+                return GripperMeasurement.EMPTY
+            return GripperMeasurement.UNKNOWN
+        position_detector = self.parts.get("gripper_position_detector")
+        if position_detector is not None:
+            return holding_from_opening_and_weight(position_detector.detect(),
+                                                   getattr(gripper, "grasp_load_newton", None),
+                                                   self.load_param('skills/' + self.name + '/grasp_check', {}))
+        return GripperMeasurement.UNKNOWN
 
     def collect_gripper_types(self, gripper_type: str) -> List[str]:
         """

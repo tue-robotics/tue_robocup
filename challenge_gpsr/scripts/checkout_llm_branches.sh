@@ -20,6 +20,7 @@ REPOS=(
     conversation_engine   # parser: llm
     tue_robocup           # GPSR, robocup_knowledge (object list, detector labels), Find
     hero_bringup          # planner instructions, parser setting, rgbd plugin configuration
+    hero_description      # skills.yaml: the grasp check calibration of HERO's gripper
     ed_sensor_integration # detector labels into the object list, vote per entity
     ed_python             # Entity.existence_probability
     yolo_onnx_ros         # configurable confidence threshold
