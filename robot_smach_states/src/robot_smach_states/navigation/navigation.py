@@ -80,14 +80,30 @@ class getPlan(smach.State):
 
 
 class executePlan(smach.State):
-    def __init__(self, robot, breakout_function, blocked_timeout=4, reset_head=True, reset_pose=True):
-        smach.State.__init__(self, outcomes=['succeeded', 'arrived', 'blocked', 'preempted'])
+    """
+    Drive along the plan until the local planner arrives, is blocked, or gives up ('aborted': its goal ended without
+    arriving, see robot_skills.base.local_planner_status_after).
+
+    When the goal is dropped while driving (the local planner is 'idle': something else cancelled it, such as a force
+    drive), the drive is not over: 'dropped' asks for a new plan. After `max_dropped_goals` drops in a row the drive
+    gives up ('aborted'), so that a goal that keeps being dropped cannot make it drive forever. Call `reset()` before a
+    new drive.
+    """
+    def __init__(self, robot, breakout_function, blocked_timeout=4, reset_head=True, reset_pose=True,
+                 max_dropped_goals=3):
+        smach.State.__init__(self, outcomes=['succeeded', 'arrived', 'blocked', 'dropped', 'aborted', 'preempted'])
+        self.max_dropped_goals = max_dropped_goals
+        self.dropped_goals_in_a_row = 0
         self.robot = robot
         self.t_last_free = None
         self.blocked_timeout = blocked_timeout
         self.breakout_function = breakout_function
         self.reset_head = reset_head
         self.reset_pose = reset_pose
+
+    def reset(self):
+        """Start counting the dropped goals of a drive from zero"""
+        self.dropped_goals_in_a_row = 0
 
     def execute(self, userdata=None):
         """
@@ -133,6 +149,19 @@ class executePlan(smach.State):
                 return "succeeded"
             elif status == "blocked":
                 return "blocked"
+            elif status == "aborted":
+                rospy.logwarn("execute: the local planner gave up without arriving")
+                return "aborted"
+            elif status == "idle":
+                self.dropped_goals_in_a_row += 1
+                if self.dropped_goals_in_a_row > self.max_dropped_goals:
+                    rospy.logwarn("execute: the goal was dropped {} times in a row: giving up".format(
+                        self.dropped_goals_in_a_row - 1))
+                    return "aborted"
+                rospy.logwarn("execute: the goal was dropped while driving (cancelled elsewhere): planning again")
+                return "dropped"
+            elif status == "controlling":
+                self.dropped_goals_in_a_row = 0
 
     def checkBetterPlan(self):
         # Get alternative plan
@@ -162,13 +191,28 @@ class executePlan(smach.State):
 
 
 class planBlocked(smach.State):
-    def __init__(self, robot):
-        smach.State.__init__(self, outcomes=['blocked', 'free'])
+    """
+    The path is blocked: wait up to 3 s for it to clear, else plan a new path around the obstacle.
+
+    A path that stays blocked would make the robot wait and plan again forever, so after `max_new_plans` new plans in
+    a row without the path clearing by itself, the goal counts as 'unreachable'. Call `reset()` before a new drive.
+    """
+    def __init__(self, robot, max_new_plans=5):
+        smach.State.__init__(self, outcomes=['blocked', 'free', 'unreachable'])
         self.robot = robot
+        self.max_new_plans = max_new_plans
+        self.new_plans_in_a_row = 0
+
+    def reset(self):
+        """Start counting the new plans of a drive from zero"""
+        self.new_plans_in_a_row = 0
 
     def execute(self, userdata=None):
 
         rospy.loginfo("Plan blocked")
+        if self.new_plans_in_a_row >= self.max_new_plans:
+            rospy.logwarn("Still blocked after {} new plans: giving up".format(self.new_plans_in_a_row))
+            return 'unreachable'
 
         # Wait for 5 seconds but continue if the path is free
         wait_start = rospy.Time.now()
@@ -183,6 +227,7 @@ class planBlocked(smach.State):
             if not self.robot.base.local_planner.getStatus() == "blocked":
                 self.robot.head.cancel_goal()
                 rospy.loginfo("Plan free again")
+                self.new_plans_in_a_row = 0
                 return "free"
 
         # Else: replan with same constraints
@@ -195,6 +240,7 @@ class planBlocked(smach.State):
 
             if plan and len(plan) > 0:
                 self.robot.base.local_planner.setPlan(plan, pc, oc)
+                self.new_plans_in_a_row += 1
 
                 # Give local planner time to get started; this shouldn't be neccesary
                 rospy.sleep(0.5)
@@ -232,16 +278,21 @@ class NavigateTo(smach.StateMachine):
                                                     'goal_not_defined': 'goal_not_defined',
                                                     'goal_ok': 'EXECUTE_PLAN'})
 
-                smach.StateMachine.add('EXECUTE_PLAN', executePlan(self.robot, self.breakOut,
-                                                                   reset_head=reset_head, reset_pose=reset_pose),
+                self._execute_plan = executePlan(self.robot, self.breakOut, reset_head=reset_head,
+                                                 reset_pose=reset_pose)
+                smach.StateMachine.add('EXECUTE_PLAN', self._execute_plan,
                                        transitions={'succeeded': 'arrived',
                                                     'arrived': 'GET_PLAN',
                                                     'blocked': 'PLAN_BLOCKED',
+                                                    'dropped': 'GET_PLAN',
+                                                    'aborted': 'unreachable',
                                                     'preempted': 'preempted'})
 
-                smach.StateMachine.add('PLAN_BLOCKED', planBlocked(self.robot),
+                self._plan_blocked = planBlocked(self.robot)
+                smach.StateMachine.add('PLAN_BLOCKED', self._plan_blocked,
                                        transitions={'blocked': 'GET_PLAN',
-                                                    'free': 'EXECUTE_PLAN'})
+                                                    'free': 'EXECUTE_PLAN',
+                                                    'unreachable': 'unreachable'})
 
             smach.StateMachine.add('START_ANALYSIS', StartAnalyzer(self.robot),
                                    transitions={'done': 'NAVIGATE'})
@@ -250,7 +301,7 @@ class NavigateTo(smach.StateMachine):
                                    transitions={'arrived': 'STOP_ANALYSIS_SUCCEED',
                                                 'unreachable': 'STOP_ANALYSIS_UNREACHABLE',
                                                 'goal_not_defined': 'ABORT_ANALYSIS_NOT_DEFINED',
-                                                'preempted': 'STOP_ANALYSIS_SUCCEED'})
+                                                'preempted': 'STOP_ANALYSIS_PREEMPTED'})
 
             smach.StateMachine.add('STOP_ANALYSIS_SUCCEED', StopAnalyzer(self.robot, 'succeeded'),
                                    transitions={'done': 'arrived'})
@@ -258,8 +309,19 @@ class NavigateTo(smach.StateMachine):
             smach.StateMachine.add('STOP_ANALYSIS_UNREACHABLE', StopAnalyzer(self.robot, 'unreachable'),
                                    transitions={'done': 'unreachable'})
 
+            # A stopped drive did not arrive. NavigateTo has no outcome 'preempted' (every challenge would need
+            # rewiring), so it ends 'unreachable'; whoever stopped it knows why.
+            smach.StateMachine.add('STOP_ANALYSIS_PREEMPTED', StopAnalyzer(self.robot, 'preempted'),
+                                   transitions={'done': 'unreachable'})
+
             smach.StateMachine.add('ABORT_ANALYSIS_NOT_DEFINED', AbortAnalyzer(self.robot),
                                    transitions={'done': 'goal_not_defined'})
+
+    def execute(self, parent_ud=smach.UserData()):
+        """Drive to the goal; the counts of new plans and of dropped goals start at zero for every drive"""
+        self._plan_blocked.reset()
+        self._execute_plan.reset()
+        return smach.StateMachine.execute(self, parent_ud)
 
     def generateConstraint(self):
         raise NotImplementedError("generateConstraint must be implemented by subclasses of NavigateTo")

@@ -3,6 +3,7 @@
 #  October '14
 #
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import List, Optional
 
 # System
@@ -106,6 +107,56 @@ def _abs_max(value, max_value):
     return sign(value) * min(abs(value), abs(max_value))
 
 
+#: Seconds to wait for the global planner to answer a plan request; it normally answers within a second
+GET_PLAN_TIMEOUT = 10.0
+
+
+def call_with_timeout(function, timeout, *args):
+    """
+    Call a function that may block (such as a ROS service call, which has no timeout of its own) and wait at most
+    `timeout` seconds for its answer.
+
+    Example: call_with_timeout(get_plan_service, 10.0, start, constraints) -> the response, or raises
+    concurrent.futures.TimeoutError when the planner did not answer in 10 s. The call itself cannot be stopped; it
+    finishes in the background and its answer is dropped.
+
+    :param function: the function to call
+    :param timeout: seconds to wait
+    :param args: the arguments of the function
+    :return: what the function returns
+    """
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        return executor.submit(function, *args).result(timeout=timeout)
+    finally:
+        executor.shutdown(wait=False)
+
+
+def local_planner_status_after(terminal_state):
+    """
+    The status of the local planner once its goal has ended, from the actionlib terminal state of that goal.
+
+    Only a goal the local planner reached is "arrived". A goal that was cancelled leaves the planner "idle". Any other
+    end (ABORTED, REJECTED, LOST: the local planner gave up, refused or disappeared) is "aborted", so that nobody takes
+    it for an arrival.
+
+    >>> local_planner_status_after(GoalStatus.SUCCEEDED)
+    'arrived'
+    >>> local_planner_status_after(GoalStatus.PREEMPTED)
+    'idle'
+    >>> local_planner_status_after(GoalStatus.LOST)
+    'aborted'
+
+    :param terminal_state: actionlib_msgs/GoalStatus value the goal ended with
+    :return: "arrived", "idle" or "aborted"
+    """
+    if terminal_state == GoalStatus.SUCCEEDED:
+        return "arrived"
+    if terminal_state in (GoalStatus.PREEMPTED, GoalStatus.RECALLED):
+        return "idle"
+    return "aborted"
+
+
 class LocalPlanner(RobotPart):
     def __init__(self, robot_name, tf_buffer, analyzer):
         super(LocalPlanner, self).__init__(robot_name=robot_name, tf_buffer=tf_buffer)
@@ -117,7 +168,7 @@ class LocalPlanner(RobotPart):
         self._orientation_constraint = None
 
         # Public members!
-        self._status = "idle"  # idle, controlling, blocked, arrived
+        self._status = "idle"  # idle, controlling, blocked, arrived, aborted (see local_planner_status_after)
         self._obstacle_point = None
         self._dtg = None
         self._plan = None
@@ -169,7 +220,7 @@ class LocalPlanner(RobotPart):
             self.__setState("controlling", None, feedback.dtg, self._plan)
 
     def __doneCallback(self, terminal_state, result):
-        self.__setState("arrived")
+        self.__setState(local_planner_status_after(terminal_state))
 
     def __setState(self, status, obstacle_point=None, dtg=None, plan=None):
         self._status = status
@@ -210,7 +261,10 @@ class GlobalPlanner(RobotPart):
         start_pose_msg = tf2_ros.convert(start_pose, PoseStamped)
 
         try:
-            resp = self._get_plan_client(start_pose_msg, pcs)
+            resp = call_with_timeout(self._get_plan_client, GET_PLAN_TIMEOUT, start_pose_msg, pcs)
+        except FutureTimeoutError:
+            rospy.logerr("The global planner did not answer within {} s".format(GET_PLAN_TIMEOUT))
+            return None
         except Exception as e:
             rospy.logerr("Could not get plan from global planner via service call: {}".format(e))
             return None
@@ -381,8 +435,11 @@ class Base(RobotPart):
         starttime = rospy.Time.now()
         r = rospy.Rate(10)  # Hz
         while not rospy.is_shutdown():
-            if self.local_planner.getStatus() == "arrived":
+            status = self.local_planner.getStatus()
+            if status == "arrived":
                 return True
+            if status == "aborted":
+                return False
             passed_time = (rospy.Time.now() - starttime).to_sec()
             if passed_time > timeout:
                 if cancel:

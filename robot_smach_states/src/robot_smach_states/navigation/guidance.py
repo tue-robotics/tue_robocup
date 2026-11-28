@@ -183,17 +183,21 @@ class ExecutePlanGuidance(smach.State):
     Similar to the "executePlan" smach state. The only difference is that after driving for x meters, "check for
     operator" is returned.
     """
-    def __init__(self, robot, operator_distance=1.0, operator_radius=0.5, describe_near_objects=True):
-        # type: (Robot, float, float, bool) -> None
+    def __init__(self, robot, operator_distance=1.0, operator_radius=0.5, describe_near_objects=True,
+                 max_dropped_goals=3):
+        # type: (Robot, float, float, bool, int) -> None
         """
         :param robot: (Robot) robot api object
         :param operator_distance: (float) check for the operator to be within this range of the robot
         :param operator_radius: (float) from the point behind the robot defined by `distance`, the person must be within
             this radius
         :param describe_near_objects: (bool) If true robot will describe near objects while guiding
+        :param max_dropped_goals: (int) goals dropped in a row while guiding (cancelled elsewhere) before giving up
         """
-        smach.State.__init__(self, outcomes=["arrived", "blocked", "preempted", "lost_operator"])
+        smach.State.__init__(self, outcomes=["arrived", "blocked", "dropped", "aborted", "preempted", "lost_operator"])
         self.robot = robot
+        self.max_dropped_goals = max_dropped_goals
+        self.dropped_goals_in_a_row = 0
         self._distance_threshold = 1.0  # Only check if the operator is there once we've driven for this distance
         self._operator_distance = operator_distance  # Operator is expected to follow the robot around this distance
         self._operator_radius = operator_radius  # Operator is expected to be within this radius around the position
@@ -223,6 +227,17 @@ class ExecutePlanGuidance(smach.State):
 
             if status == "arrived":
                 return "arrived"
+            elif status == "aborted":  # the local planner gave up without arriving
+                return "aborted"
+            elif status == "idle":  # the goal was cancelled elsewhere while guiding: plan again
+                self.dropped_goals_in_a_row += 1
+                if self.dropped_goals_in_a_row > self.max_dropped_goals:
+                    rospy.logwarn("Guidance: the goal was dropped too often in a row: giving up")
+                    return "aborted"
+                rospy.logwarn("Guidance: the goal was dropped while driving: planning again")
+                return "dropped"
+            elif status == "controlling":
+                self.dropped_goals_in_a_row = 0
             elif status == "blocked":
                 return "blocked"
 
@@ -374,6 +389,8 @@ class Guide(smach.StateMachine):
             smach.StateMachine.add("MONITOR_PLAN", self.execute_plan,
                                    transitions={"arrived": "arrived",
                                                 "blocked": "PLAN_BLOCKED",
+                                                "dropped": "GET_AND_SET_PLAN",
+                                                "aborted": "unreachable",
                                                 "preempted": "preempted",
                                                 "lost_operator": "WAIT_FOR_OPERATOR"})
 
@@ -384,9 +401,17 @@ class Guide(smach.StateMachine):
                                    transitions={"is_following": "GET_AND_SET_PLAN",
                                                 "is_lost": "lost_operator"})
 
-            smach.StateMachine.add("PLAN_BLOCKED", navigation.planBlocked(self.robot),
+            self._plan_blocked = navigation.planBlocked(self.robot)
+            smach.StateMachine.add("PLAN_BLOCKED", self._plan_blocked,
                                    transitions={"blocked": "GET_AND_SET_PLAN",
-                                                "free": "MONITOR_PLAN"})
+                                                "free": "MONITOR_PLAN",
+                                                "unreachable": "unreachable"})
+
+    def execute(self, parent_ud=smach.UserData()):
+        """Guide to the goal; the counts of new plans and of dropped goals start at zero for every guidance"""
+        self._plan_blocked.reset()
+        self.execute_plan.dropped_goals_in_a_row = 0
+        return smach.StateMachine.execute(self, parent_ud)
 
 
 class GuideToSymbolic(Guide):

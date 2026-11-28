@@ -13,10 +13,11 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 6 | Localization drifts in simulation | Limitation (known) | Not planned; sim tests judge what they validated |
 | 7 | Some tests fail without roscore, `openai`, `telegram_ros`, or are broken | Test setup | Not planned |
 | 8 | Finding a person crashed on HERO (`rightArm`) | Bug | Fixed in the people part |
-| 9 | Navigation says "arrived" when it gave up or was stopped | Bug | Item 3, increment 3b |
+| 9 | Navigation says "arrived" when it gave up or was stopped | Bug | Fixed in 3b |
 | 10 | Place, hand-over, guide, follow and inspect report success when they failed | Bug | Fixed in 3a (each action); 3c adds the checks |
-| 11 | Five actions cannot be stopped; navigation and follow have no time limit | Bug | Item 3, increment 3b |
+| 11 | Five actions cannot be stopped; navigation and follow have no time limit | Bug | Fixed in 3b (time limits per step, a real cancel) |
 | 12 | The action client's result numbers differ from the message | Bug | Fixed in 3a |
+| 13 | In simulation, the drive after a grasp does not move | Limitation (sim, cause unknown) | Not planned yet; ends as `timeout` since 3b |
 
 ## 1. A coke can is not recognised as a drink
 
@@ -62,7 +63,8 @@ The localization can drift in the simulation, so navigation never arrives and a 
 sim tests are judged on what they validated, and the whole sim is restarted before the next run. Seen on 2026-11-26:
 a few minutes after start the `map` frame disappears entirely (`tf_echo map hero/base_link`: "map does not exist")
 and navigation only reports "Received an empty transformed plan". Running a test right after starting, and keeping
-the part under test free of driving where possible, works around it.
+the part under test free of driving where possible, works around it. Since increment 3b such a drive no longer hangs:
+it ends as `timeout` after the step's time limit (seen on 2026-11-28).
 
 ## 7. Some tests fail without roscore or `openai`
 
@@ -74,6 +76,10 @@ the part under test free of driving where possible, works around it.
 - `action_server/test`: run together with `test_grammar_test.py`, 5 tests of `test_recipe_configuration.py` fail (hand-over
   and navigate-to a person crash with `TypeError: NoneType + str`); run on its own the file passes. Something
   `test_grammar_test.py` sets up leaks into the later tests. Found on 2026-11-28, present before increment 3a.
+- `robot_skills` and `robot_smach_states` `test/.../test_doctest.py` under pytest: pytest also collects the imported
+  base class `_TestDocTests` and fails on it (`rospkg ResourceNotFound: test_doctests`). The doctests themselves run
+  in the package's own class (catkin/nose); in `robot_smach_states` one of them is the `HearOptionsExtra` doctest
+  above. Found on 2026-11-28, not caused by the LLM work.
 
 ## 8. Finding a person crashed on HERO (fixed)
 
@@ -89,6 +95,11 @@ a stopped drive to `STOP_ANALYSIS_SUCCEED` and returns "arrived". Pick-up, place
 were there. The blocked loop (blocked, plan again, drive) has no limit, `blocked_timeout` is stored but not used, and
 the `get_plan` call has no timeout: this is where navigation hangs that never return come from.
 
+Fixed in increment 3b: the local planner is "arrived" only when its goal succeeded (`local_planner_status_after` in
+`base.py`), a stopped drive ends `unreachable`, a path that stays blocked gives up after 5 new plans, and the
+`get_plan` call waits at most 10 s. The local planner of cb_base_navigation never aborts a goal (it succeeds or is
+preempted); the real lie was the stopped drive and the endless blocked loop.
+
 ## 10. Actions report success when they failed
 
 In the action server, place reported success also when placing failed; hand-over reported success when nobody took
@@ -103,8 +114,22 @@ a drive that cannot be stopped. Navigation and follow have no overall time limit
 bounded (about 10 to 30 s). The action server never reports a task as cancelled: after a cancel, whatever the
 interrupted step returns becomes the result.
 
+Fixed in increment 3b: the action server keeps a time limit per step (`action_server/step_limits.py`) and stops
+the step itself, and every action's cancel stops its state machines or loops. Also found: every cancel tested
+`is_running` of smach without calling it (a method, so always true).
+
 ## 12. The action client's result numbers differ from the message
 
 `action_server/client.py` (`TaskOutcome`) uses other numbers than `Task.action` (MISSING_INFORMATION 0,
 CONFIGURATION_FAILED 1, EXECUTION_FAILED 2, SUCCEEDED 3, UNKNOWN 4) and has no CONFIGURATION_FAILED, so a task that
 cannot be set up arrives as "unknown".
+
+## 13. In simulation, the drive after a grasp does not move
+
+Seen on 2026-11-25 ("found and grabbed the apple, then the drive to the salon table hung") and on 2026-11-28 in two
+runs of "bring me an apple from the dinner table": find and pick-up succeed, then the drive back to the operator gets
+a plan and the local planner keeps its goal ACTIVE (driving, not blocked) for the whole time, but the robot does not
+move. Before increment 3b the task hung there; since 3b it ends as `timeout` after the step's 120 s, and the report
+says HERO still holds the apple. The changes of 3b do not touch this path (a goal that stays active). Not yet known
+why: the arm or the held object touching the table, or a grasp made from a wrong pose estimate (localization drift,
+#6), are candidates. To investigate: watch the base velocity commands and the costmap during such a drive.

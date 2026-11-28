@@ -240,6 +240,9 @@ increments that are each checked before the next, and is finished before the nex
 - **Branches and commits.** Branches are `feature/llm` and are listed in `challenge_gpsr/scripts/checkout_llm_branches.sh`.
   Commit messages start with the item of section 4: `[LLM-3a]`, `[LLM-4]`, `[LLM-P2]`, `[LLM-L1]`.
 - **Build** with `tue-make <package> --no-deps`.
+- **No hardcoded fixes.** Never make a test or a sim run pass with a special case (one object, place, world, or "in
+  simulation"). Fix the general cause, so that the result holds on the real robot and in every arena; when only a
+  narrow fix is possible, say so.
 
 ## 5. Detector labels and the object list (implemented)
 
@@ -373,7 +376,7 @@ plan the whole command (LLM, one call; memory of the last commands as facts)
 | 8 | Checks after a step are part of the outcome and do not change the loop of 2: a check that disagrees turns "succeeded" into a failure with a reason. Gripper and world model now, the VLM later (P4), never as the only judge. |
 | 9 | A replan covers the rest of the current sub-goal; until item 6 a command is one sub-goal. Which checks run is set per action: none after say, ask, answer or inspect. |
 | 10 | Outcomes and memory go to the planner as compact facts, about one line per step, so that a small local model can use them later. |
-| 11 | Time limits per action from a fixed table in the action server (navigate 120 s, find 120 s, pick-up 180 s, place 120 s, hand-over 60 s, say 20 s, answer/ask 60 s, inspect 90 s, count/tell 90 s, guide 180 s, follow 300 s; tuned from logs). The server keeps the time and records `timeout` itself; a plan cannot set limits. |
+| 11 | Time limits per action from a fixed table in the action server (navigate 120 s, find 120 s, pick-up 180 s, place 120 s, hand-over 90 s (60 s was less than its three waits of 10 s and three arm motions), say 20 s, answer/ask 60 s, inspect 90 s, count/tell 90 s, guide 180 s, follow 300 s; tuned from logs). The server keeps the time and records `timeout` itself; a plan cannot set limits. |
 | 12 | Navigation made honest in two central places, `robot_skills` `base.py` (how a drive ended) and `NavigateTo` (a stop is not "arrived"; the blocked loop and `get_plan` get limits), with the same outcome names, so no challenge needs rewiring. The server records why it stopped a step. |
 | 13 | Every action's cancel asks its state machine to preempt; after a grace of 15 s the server reports `timeout` and is **busy** (refuses new tasks with a reason) until the step ends. The "sudo kill" fallback stays as the last resort. |
 | 14 | `Task.action`: the result gets typed `StepOutcome[] outcomes` (action, succeeded, reason, entity ids found or held, message) and `held` (per arm); the feedback gets the last outcome. `client.py` result numbers fixed (CONFIGURATION_FAILED was UNKNOWN). |
@@ -393,7 +396,7 @@ plan the whole command (LLM, one call; memory of the last commands as facts)
 | Inc. | What | Test | State |
 |---|---|---|---|
 | 3a | Outcomes and reasons per action, the typed message, the `client.py` fix, the final report | mock robot harness | Built, in review |
-| 3b | Honest navigation, time limits, a real cancel, busy (reliable stop) | unit tests, one sim run of an existing challenge | |
+| 3b | Honest navigation, time limits, a real cancel, busy (reliable stop) | unit tests, one sim run of an existing challenge | Built, in review (sim: navigation, cancel and timeout through the action server; bring an apple; RIPS challenge passed) |
 | 3c | Effect facts and the fact checker (gripper, world model); ADR 0004 | mock robot | |
 | 3d | The held object from the robot when a task is set up; gripper full (#2, #4) | harness (#4's expected failure passes) | |
 | 3e | The replan loop in conversation_engine, its budget, GPSR default `llm` | scripted planner | |
