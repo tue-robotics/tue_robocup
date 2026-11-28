@@ -217,6 +217,7 @@ check a plan the LLM wrote before the robot moves (a plan validator such as VAL:
 turn, e.g. no place before a pick-up), replacing the hand-written set-up rules of `actions/util/carrying.py`. Not
 decided; raised on 2026-11-28 while building 3c.
 | P5 | Fine-tune a detector on labels made by P2. | P2 | |
+| R | Robot independence: make GPSR, the LLM planner, the action server and the skills they use run on any robot (HERO, a humanoid with two hands and its own navigation), fixing the open points logged in 4.3. | all items above | Last |
 
 ## 4.1. First list of bottlenecks toward "GPSR runs every challenge"
 
@@ -255,7 +256,9 @@ decided; raised on 2026-11-28 while building 3c.
 
 ## 4.3. Robot independence: open points
 
-Audit of the `feature/llm` work on 2026-11-28 (rule of 4.2: the code must also run on other robots, a humanoid is
+The log for item R, the last item: every robot-specific dependency found while building the other items goes into the
+table below, and item R fixes them together. New work avoids adding any (rule of 4.2). First audit of the `feature/llm`
+work on 2026-11-28 (rule of 4.2: the code must also run on other robots, a humanoid is
 coming). Already generic: outcomes, reasons, time limits, stop and busy; facts and effects (any number of arms; a robot
 that cannot sense gives unknown); grasp sensing behind robot_skills `Arm.sensed_holding()`; calibration per robot in its
 parameters; the LLM backends and planner; the detector label map; the parser choice per robot. To do before another
@@ -264,12 +267,12 @@ robot can run this, most important first:
 | What | Where | Why it blocks or degrades | Seam |
 |---|---|---|---|
 | Navigation status protocol | robot_smach_states `navigation.py`, `guidance.py` read `base.local_planner.getStatus()` (cb_base_navigation's states, deepened in 3b) | a robot with another navigation stack (walking) has to imitate that protocol | a `Base` interface (navigate to a constraint, report arrived / blocked / aborted / stopped) each robot implements |
-| Hand-over crashes without a hand-over detector | action_server `hand_over.py` (`arm.handover_to_human`, joint goal `handover_to_human`) | another robot's arm without that part makes the step crash | the arm's hand-over as a robot_skills part that degrades (no detection: let go after a wait) |
+| Hand-over crashes without a hand-over detector | action_server `hand_over.py` (`arm.handover_to_human`, joint goal `handover_to_human`) | another robot's arm without that part makes the step crash | the arm's hand-over as a robot_skills part that degrades (no detection: let go after a wait). Fixed early, in increment 3d |
 | Segmentation needs the YOLO-in-ED pipeline | robot_smach_states `world_model.py` `SegmentObjects` (no `ed.classify` any more) | a robot whose ED has no rgbd detector module gets untyped objects | the choice in the robot's ED configuration, or classify as a fallback |
 | Planner offers every action to every robot | action_server `llm/schema.py` `ACTIONS` | a robot without arms or people recognition is still offered pick-up or attributes | filter the actions by the robot's parts (the action factory's required skills) |
 | Planner instructions describe HERO's body | hero_bringup `parameters/llm/task_planner.md` ("one arm with a gripper", "HERO") | each robot copies about 110 lines of generic rules that then drift | a generic template in action_server with the robot's name and body filled in from its bringup |
 | One object per step, no "which hand" | action_server `llm/schema.py` | a two-handed robot cannot be asked to carry two things | an optional hand role, or "it" resolved per arm |
-| Arm trajectory and goal names, AMIGO's pointing arm | action_server `pick_up.py`, `place.py`, `find.py` | another robot must define `prepare_grasp`, `prepare_place`, `carrying_pose` or lose the step | keep the names as the contract in each robot's skills.yaml; point via a robot_skills gesture |
+| Arm trajectory and goal names, AMIGO's pointing arm | action_server `pick_up.py`, `place.py`, `find.py`, `actions/util/carrying.py` (asks for `prepare_place`, `carrying_pose`, `handover_to_human` when available) | another robot must define `prepare_grasp`, `prepare_place`, `carrying_pose` or lose the step | keep the names as the contract in each robot's skills.yaml; point via a robot_skills gesture |
 | Detector words in the arena knowledge, attribute tags of one perception stack | robocup_knowledge `impuls/common.py`; robot_smach_states `entity_descriptions.py` | another detector or people perception needs other words | per-detector aliases with the model; a people-perception adapter |
 | Spoken sentences say "gripper" | action_server `outcomes.py`, `facts.py` | wrong words for a hand | say "hand", or take the wording from the robot's bringup |
 
@@ -428,14 +431,18 @@ plan the whole command (LLM, one call; memory of the last commands as facts)
 | 29b | (3c) When an effect is found false, what was sensed corrects the robot's records (a false holding clears the arm's record); an unknown changes nothing. |
 | 30 | (3c) A check that cannot tell gives unknown; an unknown never fails a step. |
 | 31 | (3c) A false effect fails the step with the action's reason: holding → grasp failed, hand-empty after place → place failed, after hand-over → not possible, robot-at → unreachable, at → not found. |
+| 32a | (3d) Set-up tracks what the arms hold (context `held`, apart from "the object of the previous step"): it starts from the robot's arms, pick-up adds, place and hand-over remove (each action's `held_after_setup`), other steps pass it on. In planning terms: state progression, with the same holding / hand-empty facts as 3c. |
+| 32b | (3d) When every grasping arm holds something (now or after earlier steps), a pick-up is refused at set-up, reason `gripper_full`, naming what is held; nothing is put down automatically (the planner or the user decides). Set-up failures carry a reason. |
+| 32c | (3d) A step about an object already held uses it (place, hand-over: also "it"; pick-up: an explicit description only, since its "it" is the object found before). Any number of arms: free arms are counted with robot_skills `get_arm`. |
+| 32d | (3d) Hand-over on any arm: no `handover_to_human` pose → hand over where the arm is; no hand-over detector → hold the object out 5 s, then let go ("nobody took it"). |
 | 32 | (3c) The checks live in `action_server/facts.py`; the server checks the effects after a step that says it succeeded and lists them in the outcome. adr/0004. |
 
 | Inc. | What | Test | State |
 |---|---|---|---|
 | 3a | Outcomes and reasons per action, the typed message, the `client.py` fix, the final report | mock robot harness | Done |
 | 3b | Honest navigation, time limits, a real cancel, busy (reliable stop) | unit tests, one sim run of an existing challenge | Done (sim: navigation, cancel and timeout through the action server; bring an apple; RIPS challenge passed) |
-| 3c | Effect facts and the fact checker (gripper, world model); ADR 0004 | mock robot | Built, in review |
-| 3d | The held object from the robot when a task is set up; gripper full (#2, #4) | harness (#4's expected failure passes) | |
+| 3c | Effect facts and the fact checker (gripper, world model); ADR 0004 | mock robot | Done |
+| 3d | The held object from the robot when a task is set up; gripper full (#2, #4); hand-over on any arm | harness (#4's expected failure passes) | Built, in review |
 | 3e | The replan loop in conversation_engine, its budget, GPSR default `llm` | scripted planner | |
 | 3f | Memory, ids from memory (#3) | scripted planner, one sim run | |
 | 3g | Ask for help | mock robot | |

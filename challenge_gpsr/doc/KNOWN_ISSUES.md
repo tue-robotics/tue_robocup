@@ -6,9 +6,9 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | # | Issue | Kind | Planned in |
 |---|---|---|---|
 | 1 | A coke can is not recognised as a drink | Limitation (detector) | 5b: a model that names the competition objects |
-| 2 | HERO starts fetching while its gripper is full | Bug | Item 3, increment 3d (LLM_PLANNING_DISCUSSION.md 5d) |
+| 2 | HERO starts fetching while its gripper is full | Bug | Fixed in 3d: refused at set-up as gripper full |
 | 3 | A new command does not know the previous one | Limitation (planning) | Item 3, increments 3e and 3f |
-| 4 | After an explicit navigate-to step HERO forgets what it holds | Bug | Item 3, increment 3d |
+| 4 | After an explicit navigate-to step HERO forgets what it holds | Bug | Fixed in 3d |
 | 5 | Messages say "a food" instead of the object found | Bug (cosmetic) | Fixed in the people part |
 | 6 | Localization drifts in simulation | Limitation (known) | Not planned; sim tests judge what they validated |
 | 7 | Some tests fail without roscore, `openai`, `telegram_ros`, or are broken | Test setup | Not planned |
@@ -19,6 +19,9 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 12 | The action client's result numbers differ from the message | Bug | Fixed in 3a |
 | 13 | In simulation, the drive after a grasp does not move | Limitation (sim, cause unknown) | Not planned yet; ends as `timeout` since 3b |
 | 14 | The grasp check is not calibrated on the real HERO | To do on the robot | Before relying on 3c on HERO |
+| 15 | Set-up trusts the arms' records of what they hold | To test on the robot | Since 3d |
+| 16 | In simulation the grasp check cannot tell a held apple from an empty gripper | Limitation (sim) | Open: decision on the simulator's calibration |
+| 17 | Placing and grasping disturb other objects, and a placed object can roll off | Limitation (no check yet) | With perception: an `on` fact checked after place |
 
 ## 1. A coke can is not recognised as a drink
 
@@ -66,6 +69,40 @@ a few minutes after start the `map` frame disappears entirely (`tf_echo map hero
 and navigation only reports "Received an empty transformed plan". Running a test right after starting, and keeping
 the part under test free of driving where possible, works around it. Since increment 3b such a drive no longer hangs:
 it ends as `timeout` after the step's time limit (seen on 2026-11-28).
+
+Cause measured on 2026-11-28 (pose of the robot three ways while it drove a 25 m route through five pieces of
+furniture: Gazebo's truth `/hero/measurements_ground_truth`, the wheel odometry `/hero/base/measurements`, and the map
+pose from ED's localization):
+
+- **The simulated base slips.** Toyota's odometry is right for steady motion (a turn on the spot: 1.492 rad counted,
+  1.479 rad true), but while the robot turns slowly back and forth the wheels turn and the base in Gazebo turns less
+  (e.g. 0.47 rad/s counted, 0.19 rad/s true). Over the route the odometry ended 9.9 m and 2.4 rad (140 degrees) from
+  the truth. The odometry reports the wheels honestly; it is the simulated wheel-floor contact (Toyota's Gazebo model,
+  not in our repositories) that slips. The real floor should slip far less.
+- **Our localization trusts the odometry.** ED's particle filter (`world_model_plugin_localization.yaml`, motion noise
+  alpha 0.05 to 0.10) follows the slipped odometry until the laser pulls it back: the map pose was more than 0.2 m off
+  24% of the time, at worst 0.53 m and 0.87 rad (50 degrees). That is the "drifted table" the arm aims at (#16).
+- **Our local planner wiggles:** 53 rad of turning for 25 m of driving, around the goals, which multiplies the slip.
+- **No path from where the robot stands:** after such errors the global planner reports "No connectivity to specified
+  constraint" from the robot's own cell (probably laser obstacles entered at wrong places while the pose was off; to
+  check in the costmap). This is likely also #13.
+- The map frame did not disappear in these runs.
+
+Experiment (reverted): more motion noise for turns (alpha1 0.4, alpha2 and alpha4 0.1) brought the position error down
+(mean 0.13 to 0.05 m, max 0.53 to 0.18 m, never above 0.2 m) but not the heading error, and the run ended early with
+three "no path" failures. Options: simulator-only localization settings tuned over a few runs; ground-truth odometry
+as a simulator option; less wiggling in the local planner (affects the real robot too); the friction of Toyota's model.
+
+**Simulator option, since 2026-11-28: `SIM_TRUE_POSE=true`** (off by default; ignored when `ROBOT_REAL` is true). Set
+it for simulation tests that are not about localization:
+
+    hero-start                              # as always
+    SIM_TRUE_POSE=true hero-free-mode       # or export SIM_TRUE_POSE=true before the launch that starts the world model
+
+The world model then runs without its localization plugin (`hero_bringup` `world_model_true_pose.yaml`) and
+`robot_launch_files` `script/sim_true_pose_localization.py` publishes map -> odom from the simulator's true pose. On the
+same 25 m route the map pose then matched the truth within 1.3 cm and 0.03 rad (95% of the samples), against 0.47 m and
+0.43 rad with the localization. Tests of navigation or localization themselves run without the flag.
 
 ## 7. Some tests fail without roscore or `openai`
 
@@ -127,6 +164,14 @@ cannot be set up arrives as "unknown".
 
 ## 13. In simulation, the drive after a grasp does not move
 
+Likely cause found on 2026-11-28, also with the true pose (`SIM_TRUE_POSE`, #6), so not the localization: after
+arriving at a piece of furniture (the kitchen cabinet, the dinner table for a grasp) the robot's own cell in the
+**global costmap** costs 99 (lethal or inscribed), with most cells within 10 cm the same. The A* global planner does not
+start from such a cell ("No connectivity to specified constraint found"), so every next drive is refused, or a
+running one never gets moving. The navigation lets the robot drive closer to furniture than the global costmap allows
+it to plan away from. To fix in the navigation (cb_base_navigation's global planner: start from the nearest free cell,
+or the goal areas: keep the robot outside the inflated zone); this affects the real robot too, so test there.
+
 Seen on 2026-11-25 ("found and grabbed the apple, then the drive to the salon table hung") and on 2026-11-28 in two
 runs of "bring me an apple from the dinner table": find and pick-up succeed, then the drive back to the operator gets
 a plan and the local planner keeps its goal ACTIVE (driving, not blocked) for the whole time, but the robot does not
@@ -165,3 +210,45 @@ table; in the sensor's own frame a change of hand orientation alone changed it b
 
 In simulation the margin is small (an apple reads 0.005 against an empty limit of -0.030) because the simulated gripper
 closes only to -0.08 and Gazebo attaches grasped objects with a plugin (`hsrb_grasp_hack`).
+
+## 15. Set-up trusts the arms' records of what they hold
+
+Since increment 3d a task is set up from what the arms record they hold (`gripper.occupied_by`): a pick-up is refused
+as "gripper full" when every arm records an object, and "put the apple on the table" uses the recorded apple. The
+records are kept honest by the step checks of 3c, but not when a person takes an object out of the hand outside a task
+(or a task is stopped while holding). Then the record still says "holding": the next pick-up is refused at once
+(before 3d the same stale record made it fail after driving, at the grasp). Set-up deliberately does not sense the
+gripper itself: on the real HERO that check is not calibrated yet (#14). To test on the robot: hold an object, take it
+out of the gripper by hand, give a new pick-up command, and check what HERO says. If it matters, clear the record
+when the gripper is opened by hand, or sense the grippers at set-up once #14 is done.
+
+## 16. In simulation the grasp check cannot tell a held apple from an empty gripper
+
+Found on 2026-11-28 by comparing the check with Gazebo's ground truth (the apple's pose against `hand_palm_link`). The
+localization drift (#6) makes HERO aim at where it thinks the table is, so many grasps close on nothing while the arm
+reports success. Measured in Gazebo:
+
+| Situation (truth from Gazebo) | finger opening (`hand_motor_joint`) | weight added at the wrist |
+|---|---|---|
+| apple in the hand (three runs) | 0.005 to 0.04 | 1.9 N (with the zero taken before the hand moves in) |
+| closed on nothing (four runs) | -0.17, -0.08, -0.074, **-0.026** | **4.9 N**, 7.4 N, 12.7 N (some with the old zero) |
+
+The simulated gripper closes on nothing anywhere between -0.17 and -0.026, which overlaps the margin above the
+calibrated -0.08, and the simulated wrist force changes by several newton without any load (the arm touching the table
+while it misses, the grasp plugin). So in simulation both signals can say "holding" with an empty hand: one false
+"holding" was seen (opening -0.026, 4.9 N, apple 1 m away). The real gripper closes to about -0.82 and has a real
+force sensor, so the separation there is likely much larger, but that is not measured yet (#14). Sim results of
+grasping are only valid when checked against Gazebo.
+
+With the true pose (`SIM_TRUE_POSE`, #6) the arm aims at the real table: the first grasp then held the apple (Gazebo:
+6 cm from the palm), and the check said holding (finger opening 0.058). The weight read 9.2 N for the apple, so the
+simulated wrist force stays unreliable.
+
+## 17. Placing and grasping disturb other objects, and a placed object can roll off
+
+Seen in simulation on 2026-11-28 with the true pose (`SIM_TRUE_POSE`) and checked against Gazebo: placing apple-1 on
+the dinner table knocked apple-2 off the table, and apple-1, placed at table height (Gazebo: z 0.78), lay on the floor a
+little later; a missed grasp pushed an apple 18 cm. HERO's checks cannot see this yet: place is checked by the arm's
+record only (`hand-empty`), and nothing looks at the other objects. Planned: the fact `(on ?entity ?place)` checked with
+perception after a place (3c consequences, P2-P3); a look at the table after a step for objects that moved.
+

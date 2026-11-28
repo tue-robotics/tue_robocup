@@ -366,9 +366,14 @@ class Arm(RobotPart):
             return GripperMeasurement.UNKNOWN
         position_detector = self.parts.get("gripper_position_detector")
         if position_detector is not None:
-            return holding_from_opening_and_weight(position_detector.detect(),
-                                                   getattr(gripper, "grasp_load_newton", None),
-                                                   self.load_param('skills/' + self.name + '/grasp_check', {}))
+            opening = position_detector.detect()
+            weight = getattr(gripper, "grasp_load_newton", None)
+            calibration = self.load_param('skills/' + self.name + '/grasp_check', {})
+            sensed = holding_from_opening_and_weight(opening, weight, calibration)
+            rospy.loginfo("Grasp check of {}: finger opening {}, weight added {} N, calibration {} -> {}".format(
+                self.name, opening, weight, calibration, {GripperMeasurement.HOLDING: "holding",
+                                                          GripperMeasurement.EMPTY: "empty"}.get(sensed, "unknown")))
+            return sensed
         return GripperMeasurement.UNKNOWN
 
     def collect_gripper_types(self, gripper_type: str) -> List[str]:
