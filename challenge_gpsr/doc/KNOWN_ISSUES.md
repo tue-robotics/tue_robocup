@@ -17,7 +17,7 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 10 | Place, hand-over, guide, follow and inspect report success when they failed | Bug | Fixed in 3a (each action); 3c adds the checks |
 | 11 | Five actions cannot be stopped; navigation and follow have no time limit | Bug | Fixed in 3b (time limits per step, a real cancel) |
 | 12 | The action client's result numbers differ from the message | Bug | Fixed in 3a |
-| 13 | In simulation, the drive after a grasp does not move | Limitation (sim, cause unknown) | Not planned yet; ends as `timeout` since 3b |
+| 13 | In simulation, the drive after a grasp does not move | Limitation (sim) | Logged, not planned: not seen on the real robot |
 | 14 | The grasp check is not calibrated on the real HERO | To do on the robot | Before relying on 3c on HERO |
 | 15 | Set-up trusts the arms' records of what they hold | To test on the robot | Since 3d |
 | 16 | In simulation the grasp check cannot tell a held apple from an empty gripper | Limitation (sim) | Open: decision on the simulator's calibration |
@@ -169,8 +169,12 @@ arriving at a piece of furniture (the kitchen cabinet, the dinner table for a gr
 **global costmap** costs 99 (lethal or inscribed), with most cells within 10 cm the same. The A* global planner does not
 start from such a cell ("No connectivity to specified constraint found"), so every next drive is refused, or a
 running one never gets moving. The navigation lets the robot drive closer to furniture than the global costmap allows
-it to plan away from. To fix in the navigation (cb_base_navigation's global planner: start from the nearest free cell,
-or the goal areas: keep the robot outside the inflated zone); this affects the real robot too, so test there.
+it to plan away from. Not seen on the real robot (2026-11-28): most likely a simulation effect (Toyota's simulated base and sensors), so it
+stays logged and is not planned. Settings that may play a part, for whoever picks it up: the global costmap forbids
+0.26 m around obstacles (`dilation_radius`) where the local costmap allows 0.20 m, and its laser layer marks obstacles
+without clearing them (`clearing: false`); the footprint clearing layers are commented out. Standard fixes if it ever
+shows on the robot: the global planner starts from the nearest free cell (as ROS's `global_planner` clears the robot's
+cell), footprint clearing, matching margins, or a recovery (back up, clear, replan).
 
 Seen on 2026-11-25 ("found and grabbed the apple, then the drive to the salon table hung") and on 2026-11-28 in two
 runs of "bring me an apple from the dinner table": find and pick-up succeed, then the drive back to the operator gets
