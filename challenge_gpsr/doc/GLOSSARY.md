@@ -60,6 +60,11 @@ _Avoid_: error, error code, failure mode
 Plan the rest of a command again after a step failed, from the outcomes so far and what HERO holds.
 _Avoid_: retry (running the same step again), recovery
 
+**Assessment**:
+The planner's one sentence on what went wrong and what it tries now, written before it plans the rest of a command again.
+Example: "The apple was not on the kitchen cabinet; apples are also kept in the closet."
+_Avoid_: reasoning, explanation, thought
+
 **Memory**:
 What HERO keeps of the last few commands of a session (the command, its reply, the outcomes, what it held at the end), so that a new command can refer to them.
 Example: after "bring me an apple from the dinner table" failed, "a banana then?" means a banana from the dinner table.

@@ -7,7 +7,7 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 |---|---|---|---|
 | 1 | A coke can is not recognised as a drink | Limitation (detector) | 5b: a model that names the competition objects |
 | 2 | HERO starts fetching while its gripper is full | Bug | Fixed in 3d: refused at set-up as gripper full |
-| 3 | A new command does not know the previous one | Limitation (planning) | Item 3, increments 3e and 3f |
+| 3 | A new command does not know the previous one | Limitation (planning) | 3e: a failed task is reported to the planner and replanned; 3f: memory across commands |
 | 4 | After an explicit navigate-to step HERO forgets what it holds | Bug | Fixed in 3d |
 | 5 | Messages say "a food" instead of the object found | Bug (cosmetic) | Fixed in the people part |
 | 6 | Localization drifts in simulation | Limitation (known) | Not planned; sim tests judge what they validated |
@@ -22,6 +22,7 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 15 | Set-up trusts the arms' records of what they hold | To test on the robot | Since 3d |
 | 16 | In simulation the grasp check cannot tell a held apple from an empty gripper | Limitation (sim) | Open: decision on the simulator's calibration |
 | 17 | Placing and grasping disturb other objects, and a placed object can roll off | Limitation (no check yet) | With perception: an `on` fact checked after place |
+| 18 | action_server's tests fail when the whole folder runs: one test file leaves state behind, and the OpenAI backend tests need the `openai` package | Bug (tests) | Open: before the next change to the recipe harness |
 
 ## 1. A coke can is not recognised as a drink
 
@@ -184,6 +185,11 @@ says HERO still holds the apple. The changes of 3b do not touch this path (a goa
 why: the arm or the held object touching the table, or a grasp made from a wrong pose estimate (localization drift,
 #6), are candidates. To investigate: watch the base velocity commands and the costmap during such a drive.
 
+Seen on 2026-11-29 also **before the robot moved**: right after start (true pose x -0.02, y 0.58; earlier that day the
+start was x 0.20, y 0.50 and every drive worked), every drive, even to the dinner table, was refused at once with "No
+connectivity to specified constraint found". So it is the robot's cell in the global costmap, wherever the robot stands,
+not only next to furniture. A restart of the simulation cleared it.
+
 ## 14. The grasp check is not calibrated on the real HERO
 
 Increment 3c checks `(holding ?arm ?entity)` after a pick-up by the finger opening and the weight the grasp added
@@ -248,6 +254,12 @@ With the true pose (`SIM_TRUE_POSE`, #6) the arm aims at the real table: the fir
 6 cm from the palm), and the check said holding (finger opening 0.058). The weight read 9.2 N for the apple, so the
 simulated wrist force stays unreliable.
 
+A false "holding" on 2026-11-29 (3e sim run, "bring me an apple from the cabinet"): at the closet shelf the second grasp
+was checked as holding (finger opening -0.017, weight added 2.73 N; calibration: closed -0.08, opening above closed
+0.05, weight 1.5 N), and the task ended "succeeded" after the hand-over. Gazebo: `shelf2-apple` had not moved
+(2.00, -0.19, z 0.42, as at the start), nothing at the hand. With these simulator readings the check cannot be trusted
+either way; the decision on the simulator's calibration (option A) is still open.
+
 ## 17. Placing and grasping disturb other objects, and a placed object can roll off
 
 Seen in simulation on 2026-11-28 with the true pose (`SIM_TRUE_POSE`) and checked against Gazebo: placing apple-1 on
@@ -255,4 +267,20 @@ the dinner table knocked apple-2 off the table, and apple-1, placed at table hei
 little later; a missed grasp pushed an apple 18 cm. HERO's checks cannot see this yet: place is checked by the arm's
 record only (`hand-empty`), and nothing looks at the other objects. Planned: the fact `(on ?entity ?place)` checked with
 perception after a place (3c consequences, P2-P3); a look at the table after a step for objects that moved.
+
+## 18. action_server's tests fail when the whole folder runs
+
+Found on 2026-11-29 while testing 3e; the same on the committed code before 3e. `pytest test` in action_server gives 11
+failures; every file alone passes except for the first point below.
+
+- 6 tests of the OpenAI backend (`test_llm_planner.py` `TestBackend`, `TestSettings.test_the_provider_decides_the_backend`)
+  fail with `ModuleNotFoundError: No module named 'openai'`: the package is not installed in the workspace's Python.
+  Either install it as a dependency (package.xml) or skip those tests when it is missing.
+- 5 tests of the recipe harness (described people, hand-over to a named person, guide, a grammar recipe without a source)
+  fail only after `test_grammar_test.py` ran in the same process (crashes like `TypeError: unsupported operand type(s)
+  for +: 'NoneType' and 'str'` at set-up, `ParseError: Word 'couch_long' ... failed to match`). That file leaves state
+  behind (knowledge or environment loaded for another arena); the harness then configures against it. Fix: let it
+  restore what it changes, or run it in its own process like the harness does.
+
+Until then: run the test files one by one (`pytest test/test_recipe_configuration.py`, ...).
 

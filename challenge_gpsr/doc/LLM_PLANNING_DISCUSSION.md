@@ -200,24 +200,25 @@ increments that are each checked before the next, and is finished before the nex
 |---|---|---|---|
 | 1 | Connect the detector to the object list (section 5). | | Done |
 | 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
-| 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Designed, 3a in progress |
+| 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | 3a-3e done, 3f next |
+| S | Action registry: one descriptor per action (name, description, typed parameters, preconditions and effects as facts, the reasons it can give) from which the plan schema, the prompt, `compile_plan`, the describe text of a replan and the fact checks are made (4.4). First it makes today's shared frame; a schema with one shape per action replaces the frame only after a local model was measured on it with the replan set (L2). | 3 | |
 | P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
 | P2 | A classifier that matches object crops against the official pictures, behind `ed.classify` (vlm-or-llm 4.3, stage 2). | P1 | |
 | P3 | YOLOE-26 prompted from the object list (5b; vlm-or-llm 4.3, stage 1). | P1 | |
-| 4 | Values between steps, bounded "for each", and the missing actions (count, compare, greet a described person, relay). | 3; P2-P3 to test object commands beyond the 14 objects COCO names | |
+| 4 | Values between steps, bounded "for each", and the missing actions (count, compare, greet a described person, relay). | 3, S; P2-P3 to test object commands beyond the 14 objects COCO names | |
 | 5 | A world-state query for planning; plan the three commands together for the interleaving bonus. | 4, P2-P3 | |
 | L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). | | |
-| L2 | Measure local planners on the command table on HERO, with perception running (Q23). | L1, 5 | |
+| L2 | Measure local planners on the command table on HERO, with perception running (Q23). Then the replan test set (5d, 33k) becomes a CI test with the local model: the planner's output only, no robot, no simulation. | L1, 5 | |
 | P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops. | L1 | |
 | 6 | Sub-goals after an inspection (Q16, increment 4). | 5, P2-P3 | |
 | 7 | Pick and Place: goal facts and a greedy scheduler (vlm-or-llm 5.2); PDDL when the Finals need it. | 6, P4 | |
+| P5 | Fine-tune a detector on labels made by P2. | P2 | |
+| R | Robot independence: make GPSR, the LLM planner, the action server and the skills they use run on any robot (HERO, a humanoid with two hands and its own navigation), fixing the open points logged in 4.3. | all items above | Last |
 
-Open question for the design session of item 6 or 7: once actions have PDDL preconditions and effects, also use them to
+Open question for the design session of item S, 6 or 7: once actions have PDDL preconditions and effects, also use them to
 check a plan the LLM wrote before the robot moves (a plan validator such as VAL: every step's preconditions hold in
 turn, e.g. no place before a pick-up), replacing the hand-written set-up rules of `actions/util/carrying.py`. Not
 decided; raised on 2026-11-28 while building 3c.
-| P5 | Fine-tune a detector on labels made by P2. | P2 | |
-| R | Robot independence: make GPSR, the LLM planner, the action server and the skills they use run on any robot (HERO, a humanoid with two hands and its own navigation), fixing the open points logged in 4.3. | all items above | Last |
 
 ## 4.1. First list of bottlenecks toward "GPSR runs every challenge"
 
@@ -275,6 +276,45 @@ robot can run this, most important first:
 | Arm trajectory and goal names, AMIGO's pointing arm | action_server `pick_up.py`, `place.py`, `find.py`, `actions/util/carrying.py` (asks for `prepare_place`, `carrying_pose`, `handover_to_human` when available) | another robot must define `prepare_grasp`, `prepare_place`, `carrying_pose` or lose the step | keep the names as the contract in each robot's skills.yaml; point via a robot_skills gesture |
 | Detector words in the arena knowledge, attribute tags of one perception stack | robocup_knowledge `impuls/common.py`; robot_smach_states `entity_descriptions.py` | another detector or people perception needs other words | per-detector aliases with the model; a people-perception adapter |
 | Spoken sentences say "gripper" | action_server `outcomes.py`, `facts.py` | wrong words for a hand | say "hand", or take the wording from the robot's bringup |
+
+## 4.4. The plan schema: what it covers and where it stops
+
+Reviewed on 2026-11-29, during increment 3e. Four layers carry a plan and what came of it; only the facts are PDDL.
+
+| Layer | Direction | Form | Where |
+|---|---|---|---|
+| Plan | model → robot | Per plan: `understanding`, `assessment`, `substitutions`, `status`, `steps`, `reply`. Per step one shared frame: `action` and the roles `object`, `person`, `source`, `destination`, `sentence`, `person_attributes`, every name an enum of the environment. 11 actions. | action_server `llm/schema.py` |
+| Outcome | robot → planner | Per step: the action, its recipe step, succeeded, a reason from a closed list of 11 (as actionlib and move_base_flex result codes), the entities, a message, the effects; per task what each arm holds | action_server_msgs `StepOutcome`, `TaskResult` |
+| Facts | inside an outcome | PDDL predicates, true / false / unknown, in the shape of ROSPlan's `KnowledgeItem`; each action declares its effects (post-conditions) and the server checks them (adr/0004) | action_server `facts.py` |
+| Describe text | robot → model, for a replan | Each step as a call with the roles the model wrote, numbered, its outcome and checked facts, the steps that did not run, then what holds now as facts | action_server `llm/planner.py` |
+
+**Compared with PDDL**: predicates and effects yes; typed parameters per action no (one shared frame); preconditions no;
+an initial state and a goal no (the command is given in words); one domain file partly (the definition of an action is
+spread over `ActionSpec`, the action class, `facts.py` and the robot's instructions). This follows LLM-Modulo: the model
+proposes, symbolic checks verify (`compile_plan` before, the effect checks after). LLM+P (the model writes a PDDL
+problem for a classical planner) needs a complete domain and goal, which open commands do not have; it stays for Pick and
+Place (item 7).
+
+**Compared with other systems**: skills as functions with their own typed parameters (Gemini Robotics-ER, NASA JPL's
+ROSA, ProgPrompt); pre-, hold- and post-conditions on a world model (SkiROS2, PlanSys2); the state told to the model as
+predicates (Embodied Agent Interface) and kept as an explicit world state (Statler); explain a failure before replanning
+(REFLECT). We have post-conditions and facts; the shared frame instead of per-skill signatures, and no preconditions.
+
+**Enough for task 3**: the shared frame covers the GPSR command grammar and is the easiest form for a small local model.
+**Where it stops**: each new action with a new kind of argument (pour from / into, open a container, follow for two
+minutes) either adds a role that every step carries, or stretches an existing one (hand-over's `destination` already
+means "where that person is"). Item S replaces this with an action registry (one descriptor per action); preconditions come with it.
+
+What a plan cannot say yet, and the item that closes it:
+
+| Gap | Example | Item |
+|---|---|---|
+| A particular object the robot saw | "bring me the apple you saw" | 3f (ids from memory, #3) |
+| Object descriptions | "the red cup", "the biggest object", "the leftmost" | 4, P2-P3 |
+| Containers and states | "put it in the dishwasher", "open the door" | S, P2-P3 (`in`), P4 (`open`) |
+| Quantities | "bring me two apples" | S, 4 |
+| Preconditions told before a step fails | the gripper is full before a pick-up | S (until then 3d refuses at set-up and 3e replans) |
+| Values between steps | "ask her name and tell it to me" | 4 |
 
 ## 5. Detector labels and the object list (implemented)
 
@@ -435,6 +475,19 @@ plan the whole command (LLM, one call; memory of the last commands as facts)
 | 32b | (3d) When every grasping arm holds something (now or after earlier steps), a pick-up is refused at set-up, reason `gripper_full`, naming what is held; nothing is put down automatically (the planner or the user decides). Set-up failures carry a reason. |
 | 32c | (3d) A step about an object already held uses it (place, hand-over: also "it"; pick-up: an explicit description only, since its "it" is the object found before). Any number of arms: free arms are counted with robot_skills `get_arm`. |
 | 32d | (3d) Hand-over on any arm: no `handover_to_human` pose → hand over where the arm is; no hand-over detector → hold the object out 5 s, then let go ("nobody took it"). |
+| 33a | (3e) A replan asks the planner with the command, the questions and answers, and what happened, as compact facts: the plan, one line per step (succeeded or failed with its reason, what it found, the checked effects), what the robot holds now, and "Plan what is left of the command". Same plan format and checks (ADR 0003); the robot's instructions explain the form. |
+| 33b | (3e) The planner's answer to a replan: `ok` is sent; `needs_clarification` asks the user and is not counted; `unsupported` ends the command with the planner's reason. |
+| 33c | (3e) Replan on the reasons of decision 15, including gripper full refused at set-up; not on cancelled, crashed or not possible (tell the user, wait for the next command); missing information stays a question. |
+| 33d | (3e) At every failure the user hears the honest report, then the new plan's reply; at the end the last task's report. |
+| 33e | (3e) At most 2 replans in a row without progress (reset when a step of the new plan succeeds), at most 5 per command, and none when a new plan fails at the same step for the same reason as the one before. |
+| 33f | (3e) GPSR's parser is chosen by each robot's bringup (HERO: `parameters/interaction/conversation_engine.yaml`, `parser: llm`); `gpsr.py`'s code default stays, so no robot gets the LLM without choosing it. Decision 16 is met by HERO's configuration. |
+| 33g | (3e) Tests: the engine with a scripted planner and a recording action client; one sim run with the real LLM and `SIM_TRUE_POSE`, checked against the ground truth. |
+| 33h | (3e) The outcomes of a command's tasks are kept in the engine per command and dropped when the next command starts (3f turns them into memory). Slim log lines in the style of the engine's (`Task sent: ...`), shown in the GPSR terminal. |
+| 33i | (3e, 2026-11-29) What happened is told as calls with every role the model wrote, numbered by plan step: `2. pick-up(object=apple, source=dinner_table): failed, grasp_failed; ...`, a step that did not run as `3. hand-over(object=apple, person=operator): not run`, an action the robot added at set-up (a drive before a hand-over) inside its step, then `Now:` and what holds as facts with what each held entity is (`(holding arm_center coke-1) true; coke-1 is a coke`), or `nothing held` (the outcome lists only the arms that hold something). Each outcome carries the number of its recipe step (`StepOutcome.step`), so the text does not guess which outcome belongs to which step. Nothing is lost (the sentence of `say`, the person of a hand-over, person attributes), and the state is in the facts that 3f's memory keeps (4.4). The text is the plan schema itself, not the recipe (the model reads what it writes; the recipe stays the action server's format, adr/0003): `describe_step` writes every key of the step and lists no roles, and a unit test fills every property of the plan schema and checks that each one is told, so a new role needs no change there. |
+| 33j | (3e) The plan gets an `assessment` before its status: empty for a first plan, one sentence for a replan on what went wrong and what is tried now (explain, then replan, as REFLECT). It is logged with the replan. The effort of the model stays low. |
+| 33k | (3e) A replan test set: scripted failure histories (not found, grasp failed, gripper full, unreachable, a failed hand-over, a failed tell-name, person lost, a failure that should end as unsupported) sent to the real planner and checked for what a sensible plan must contain. Run by hand like the smoke test (`action_server/scripts/llm_replan_test.py`, `--repeat N`); the set stays for 3f, item S and the local model (L2). First result (Sonnet, effort low): 18 of 18 sensible over two runs of 9 cases, after two checks were corrected (a hand-over with a source fetches the object itself). Decided 2026-11-29: the script stays a manual tool and is not part of the test suite (it needs the real model: credentials, cost, answers that vary); its cases are not run in CI without the model either. With a local model (L2) it becomes a CI test of the planner's output only, never of the robot's actions; simulation never runs in CI. |
+| 33m | (3e) The instructions said both "try once more" and "a way that already failed for the same reason is not planned again"; the model then retried an unreachable place with an assessment that contradicted itself. Now as the engine's guard (33e): a way is tried at most twice, and `unreachable` gets "try once more, then another place or ask". |
+| 33l | (3e) The shared role frame stays for 3e-3g; the action registry is item S (4.4). Gaps of the schema are listed in 4.4 with the item that closes each. |
 | 32 | (3c) The checks live in `action_server/facts.py`; the server checks the effects after a step that says it succeeded and lists them in the outcome. adr/0004. |
 
 | Inc. | What | Test | State |
@@ -442,8 +495,8 @@ plan the whole command (LLM, one call; memory of the last commands as facts)
 | 3a | Outcomes and reasons per action, the typed message, the `client.py` fix, the final report | mock robot harness | Done |
 | 3b | Honest navigation, time limits, a real cancel, busy (reliable stop) | unit tests, one sim run of an existing challenge | Done (sim: navigation, cancel and timeout through the action server; bring an apple; RIPS challenge passed) |
 | 3c | Effect facts and the fact checker (gripper, world model); ADR 0004 | mock robot | Done |
-| 3d | The held object from the robot when a task is set up; gripper full (#2, #4); hand-over on any arm | harness (#4's expected failure passes) | Built, in review |
-| 3e | The replan loop in conversation_engine, its budget, GPSR default `llm` | scripted planner | |
+| 3d | The held object from the robot when a task is set up; gripper full (#2, #4); hand-over on any arm | harness (#4's expected failure passes) | Done |
+| 3e | The replan loop in conversation_engine, its budget, GPSR default `llm`; what happened as calls per plan step, the assessment (33i-33l) | scripted planner, the replan test set, one sim run with the LLM | Done (first sim run: "find an apple on the kitchen cabinet" failed there, replanned to the closet, found the shelf apple; checked in Gazebo); second sim run 2026-11-29, "bring me an apple from the cabinet": not found on the cabinet, replanned to the closet (assessment "food is usually kept" there), grasp failed, retried, "succeeded"; Gazebo: the apple never left the shelf, a false holding of the simulated grasp check, #16) |
 | 3f | Memory, ids from memory (#3) | scripted planner, one sim run | |
 | 3g | Ask for help | mock robot | |
 
@@ -520,6 +573,13 @@ Other competition data in the same organization: [GermanOpen2026](https://github
   [SayCan](https://arxiv.org/abs/2204.01691), [ReAct](https://arxiv.org/abs/2210.03629),
   [BTGenBot](https://arxiv.org/abs/2403.12761), [BTGenBot-2](https://arxiv.org/abs/2602.01870),
   [LLM-as-BT-Planner](https://arxiv.org/abs/2409.10444)
+- Plan schema review (4.4): [Gemini Robotics-ER task orchestration](https://ai.google.dev/gemini-api/docs/robotics-orchestration),
+  [ROSA](https://arxiv.org/abs/2410.06472), [SkiROS2](https://arxiv.org/abs/2306.17030),
+  [Model-based planning and execution systems for robotics](https://arxiv.org/abs/2505.04493),
+  [PlanSys2 4.0](https://discourse.openrobotics.org/t/plansys2-4-0-0-released-robust-and-covering-pddl-from-1-2-to-pddl/59031),
+  [REFLECT](https://arxiv.org/abs/2306.15724), [Statler](https://arxiv.org/abs/2306.17840),
+  [Embodied Agent Interface](https://arxiv.org/abs/2410.07166), [LLM-Modulo](https://arxiv.org/abs/2402.01817),
+  [CoPAL](https://arxiv.org/abs/2310.07263)
 - World models: [SayPlan](https://arxiv.org/abs/2307.06135), [Hydra](https://arxiv.org/abs/2201.13360),
   [ConceptGraphs](https://arxiv.org/abs/2309.16650), [DovSG](https://arxiv.org/abs/2410.11989),
   [OK-Robot](https://arxiv.org/abs/2401.12202)
