@@ -92,6 +92,10 @@ def description_satisfies(held, wanted, knowledge):
     - held {'category': 'drink'} fits wanted {'category': 'drink'}, but not wanted {'type': 'coke'}: it may be
       another drink, so the coke still has to be fetched;
     - nothing fits a wanted description without type or category, and an empty held description fits nothing.
+    - a wanted description with an id asks for one particular object the robot saw before (e.g. from memory), so only
+      a held description with that same id fits it. Wanted {'id': 'e3f1', 'type': 'apple'} is fitted by held
+      {'id': 'e3f1', 'type': 'apple'}, but not by held {'type': 'apple'} (some apple, not necessarily e3f1), nor by
+      held {'id': 'a7b2', 'type': 'apple'} (a different apple).
 
     >>> from types import SimpleNamespace
     >>> knowledge = SimpleNamespace(get_object_category={'coke': 'drink', 'apple': 'food'}.get)
@@ -101,12 +105,23 @@ def description_satisfies(held, wanted, knowledge):
     False
     >>> description_satisfies({'category': 'drink'}, {'category': 'food'}, knowledge)
     False
+    >>> description_satisfies({'id': 'e3f1', 'type': 'apple'}, {'id': 'e3f1', 'type': 'apple'}, knowledge)
+    True
+    >>> description_satisfies({'type': 'apple'}, {'id': 'e3f1', 'type': 'apple'}, knowledge)
+    False
+    >>> description_satisfies({'id': 'a7b2', 'type': 'apple'}, {'id': 'e3f1', 'type': 'apple'}, knowledge)
+    False
 
-    :param held: dict (or object) with 'type' and/or 'category' of the object an earlier step provides
-    :param wanted: dict (or object) with 'type' and/or 'category' that this step asks for
+    :param held: dict (or object) with 'type' and/or 'category' of the object an earlier step provides, and its 'id'
+        when that is known
+    :param wanted: dict (or object) with 'type' and/or 'category' that this step asks for, and an 'id' when it asks
+        for one object the robot saw before
     :param knowledge: the 'common' knowledge of the environment (get_object_category)
     :return: True when every object fitting 'held' also fits 'wanted'
     """
+    wanted_id = _get(wanted, "id")
+    if wanted_id is not None:
+        return _get(held, "id") == wanted_id
     held_type = _get(held, "type")
     if held_type is not None:
         return entity_matches(held_type, wanted, knowledge)

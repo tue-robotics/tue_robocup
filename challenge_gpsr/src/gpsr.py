@@ -8,15 +8,15 @@ import random
 import sys
 
 import rospy
-from action_server import Client as ActionClient
-
-import hmi
-from conversation_engine import ConversationEngine
 from robocup_knowledge import load_knowledge
 from robot_skills import get_robot
 from robot_smach_states.navigation import NavigateToWaypoint
 from robot_smach_states.startup import StartChallengeRobust
 from robot_smach_states.util.designators import EntityByIdDesignator
+
+import hmi
+from action_server import Client as ActionClient
+from conversation_engine import ConversationEngine
 
 
 class ConversationEngineWithHmi(ConversationEngine):
@@ -136,7 +136,8 @@ class ConversationEngineWithHmi(ConversationEngine):
     def _start_wait_for_command(self, grammar, target):
         rospy.loginfo("_start_wait_for_command()")
 
-        self.robot.reset()
+        # Keep what the robot saw and holds: the next command may refer to it (memory, known issue #19)
+        self.robot.reset(keep_world_model=True, keep_held=True)
         self.robot.head.look_at_standing_person()
 
         self.robot.speech.speak("Please trigger me by stating my name directly into the microphone after the ping.", block=True)

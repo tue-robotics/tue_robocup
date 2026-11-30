@@ -18,14 +18,19 @@ def entities_from_description(robot, knowledge, entity_description, list_of_enti
     @param robot: The robot object
     @param knowledge: Knowledge object
     @param entity_description: A dict that contains a 'type' field
-    @param list_of_entity_ids: A list of entity ids to choose from (for example a result of a segment)
+    @param list_of_entity_ids: The entity ids to choose from, e.g. what a look segmented; None to choose from the whole
+        world model. An empty list means the look saw nothing: no entity fits, also when one of the type is elsewhere.
 
     @return: entities
         entities  - list of entities that fulfill the description
                     (each element has type Entity)
+
+    Example: a look at the cabinet segmented nothing ([]) while the world model has an apple on the dinner table:
+    {'type': 'apple'} gives [], not that apple.
+    Example: {'id': 'e3f1', 'type': 'apple'} (an apple seen before) gives e3f1 first when this look saw it, followed by
+    the other apples it saw; when it did not see e3f1, the other apples.
     """
-    list_of_entity_ids = list_of_entity_ids if list_of_entity_ids is not None else []
-    assert isinstance(list_of_entity_ids, list), "Input should be a list"
+    assert list_of_entity_ids is None or isinstance(list_of_entity_ids, list), "Input should be a list or None"
     assert isinstance(entity_description, dict), "Entity description should be a dict"
     assert 'type' in entity_description or 'category' in entity_description
 
@@ -43,14 +48,16 @@ def entities_from_description(robot, knowledge, entity_description, list_of_enti
         return []
     entities = [e for e in entities if entity_matches(e.etype, entity_description, knowledge)]
 
-        # If we have a list of entities to choose from, select based on that list
-    if list_of_entity_ids:
+    # Only what this look saw, when a list is given: an empty look finds nothing
+    if list_of_entity_ids is not None:
         entities = [e for e in entities if e.uuid in list_of_entity_ids]
 
-    # Sort entities by distance
+    # Sort entities by distance; an entity the description names by its id (one seen before) comes first, others of the
+    # type stay as the fallback (the world model's association decides whether this look saw that same object)
     robot_location = robot.base.get_location()
     robot_pos = robot_location.frame.p
-    entities = sorted(entities, key=lambda entity: entity.distance_to_2d(robot_pos))
+    wanted_id = entity_description.get('id')
+    entities = sorted(entities, key=lambda entity: (entity.uuid != wanted_id, entity.distance_to_2d(robot_pos)))
 
     return entities
 
@@ -73,7 +80,10 @@ class CheckIfDescribedEntityAvailable(smach.State):
         self._candidate_entities_designator = candidate_entities_designator
 
     def execute(self, userdata=None):
-        ids_to_select_from = [e.uuid for e in self._candidate_entities_designator.resolve()]
+        # Without candidates every entity of the world model may be chosen; with candidates (what a look segmented, also
+        # when that is nothing) only those
+        ids_to_select_from = None if self._candidate_entities_designator is None else \
+            [e.uuid for e in self._candidate_entities_designator.resolve()]
         rospy.logdebug('list of entities to select from: {}'.format(ids_to_select_from))
         description = self._description_designator.resolve()
 

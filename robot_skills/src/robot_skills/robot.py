@@ -165,15 +165,36 @@ class Robot:
 
         self.configured = True
 
-    def reset(self):
+    def reset(self, keep_world_model=False, keep_held=False):
+        """
+        Reset every part of the robot (poses, grippers, the world model), except what is asked to be kept.
+
+        Example: between the commands of a task that remembers what the robot saw and holds (GPSR):
+        robot.reset(keep_world_model=True, keep_held=True) leaves the objects the robot perceived in the world model, and
+        an arm that holds an apple keeps its pose and its closed gripper; an empty arm goes to its reset pose.
+
+        :param keep_world_model: leave the world model as it is; otherwise everything it perceived is removed
+        :param keep_held: leave an arm that holds something (its gripper's occupied_by is set) as it is
+        """
         results = {}
         for partname, bodypart in self.parts.items():
             rospy.logdebug("Resetting {}".format(partname))
             if self.robot_name == 'hero' and partname == 'torso':
                 rospy.logwarn("Skipping reset of %s", partname)
+            elif keep_world_model and partname == 'ed':
+                rospy.loginfo("Keeping the world model: not resetting %s", partname)
+            elif keep_held and partname in self._arms and self._holds_something(bodypart):
+                rospy.loginfo("Keeping %s as it is: it holds %s", partname, bodypart.gripper.occupied_by.uuid)
             else:
                 bodypart.reset()
         return all(results.values())
+
+    @staticmethod
+    def _holds_something(arm):
+        """Whether the arm's gripper records an object in it (arm.gripper.occupied_by); an arm without a gripper holds
+        nothing"""
+        gripper = getattr(arm, "gripper", None)
+        return gripper is not None and gripper.occupied_by is not None
 
     def reset_all_arms(self):
         """

@@ -23,6 +23,10 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 16 | In simulation the grasp check cannot tell a held apple from an empty gripper | Limitation (sim) | Open: decision on the simulator's calibration |
 | 17 | Placing and grasping disturb other objects, and a placed object can roll off | Limitation (no check yet) | With perception: an `on` fact checked after place |
 | 18 | action_server's tests fail when the whole folder runs: one test file leaves state behind, and the OpenAI backend tests need the `openai` package | Bug (tests) | Open: before the next change to the recipe harness |
+| 19 | GPSR resets the world model and opens the gripper before every command | Bug (GPSR) | Fixed in 3f (`Robot.reset` options) |
+| 20 | When segmentation finds nothing, find takes the nearest entity of that type anywhere | Bug (robot_smach_states) | Fixed in 3f |
+| 21 | In simulation the banana on the dinner table is not found | Limitation (sim perception) | Open: check with P1 |
+| 22 | GPSR with `skip:=false` may wait for the next command inside the previous one's callback | Bug, suspected from the code (GPSR) | To check: before GPSR runs with skip false |
 
 ## 1. A coke can is not recognised as a drink
 
@@ -283,4 +287,38 @@ failures; every file alone passes except for the first point below.
   restore what it changes, or run it in its own process like the harness does.
 
 Until then: run the test files one by one (`pytest test/test_recipe_configuration.py`, ...).
+
+## 19. GPSR resets the world model and opens the gripper before every command
+
+Found on 2026-11-29 (3f design). `gpsr.py` `_start_wait_for_command` calls `robot.reset()` before each command. That
+resets every robot part: the world model part calls `/hero/ed/reset`, which removes every entity that is not in the
+initial world (all objects HERO perceived), and the gripper's reset opens it. So in GPSR, every object HERO saw is gone
+when the next command starts, and an object HERO still holds is dropped, while the arm's record (`occupied_by`) still
+says it holds it (the reset does not clear the record; see #15). Memory across commands (3f) cannot refer to what HERO
+saw, and set-up (3d) can believe HERO holds what it dropped. Free mode and the typed conversation engine do not reset.
+
+## 20. When segmentation finds nothing, find takes the nearest entity of that type anywhere
+
+Found on 2026-11-29 (3f design). robot_smach_states `navigation/find.py` `get_entities`: the entities are filtered to
+the ids just segmented only when that list is not empty. When the look at the table segments nothing, every entity of
+the type in the whole world model is a candidate, and the nearest wins: HERO can "find" an apple on the dinner table that
+it saw earlier in the closet. Today GPSR's reset (#19) hides this between commands; within a command and in free mode it
+can happen. Wanted: no segmented entity means not found.
+
+## 21. In simulation the banana on the dinner table is not found
+
+Seen on 2026-11-29 (3f-4, S1 and S5): "bring me / pick up the banana from the dinner table" found no banana at the dinner
+table twice, while Gazebo has `banana-1` there (4.30, 1.35, z 0.75), between apples and cokes. The closet's banana was
+found. Whether the detector misses it in this view or the selection drops it is not known yet; to check with the
+perception evaluation (P1).
+
+## 22. GPSR with skip:=false may wait for the next command inside the previous one's callback
+
+Suspected from the code on 2026-11-29 (3f-4); not run. With `skip:=false` (competition mode), `gpsr.py` `task_finished`
+(called from the task-done callback through `_on_task_successful` / `_on_task_outcome_failed`) drives to the meeting
+point and calls `_start_wait_for_command`, which waits for and starts the next command, before the callback returns.
+Only then does the engine's own `_start_new_conversation` run for the previous command: it would remember the new
+command's record and reset its state while its task runs. With `skip:=true` (used for the 3f tests) the order is right.
+To check in simulation with `_skip:=false _restart:=true` before GPSR runs that way; a fix would leave waiting for the
+next command to `_start_new_conversation` only.
 

@@ -70,6 +70,11 @@ What HERO keeps of the last few commands of a session (the command, its reply, t
 Example: after "bring me an apple from the dinner table" failed, "a banana then?" means a banana from the dinner table.
 _Avoid_: history, context
 
+**Anchor**:
+The short name HERO gives an object it has handled, so that a later plan or command can refer to that very object.
+Example: the apple HERO took from the dinner table and placed on the closet is apple-1; "put it back" then refers to apple-1.
+_Avoid_: handle, alias, nickname, id (the world model's id is not an anchor)
+
 **Fact**:
 One statement about the world that HERO can check: what an arm holds, where HERO is, whether an entity that fits a description exists.
 Example: holding(left arm, apple-3); at(dinner_table).
