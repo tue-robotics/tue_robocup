@@ -45,6 +45,16 @@ One property in a description, with a value from a fixed list taken from the rul
 Example: category = fruit, gesture = waving, pose = sitting, clothing colour = red.
 _Avoid_: descriptor, property, tag
 
+**Question**:
+What HERO asks a person about what they want, so that it can plan the command; the answer changes the plan.
+Example: "Which table?", "What would you like to eat?"
+_Avoid_: help request, clarification (in what HERO says)
+
+**Help request**:
+A step in which HERO asks a person to do something in the world that HERO cannot do itself, and waits until they say it is done.
+Example: "Could you open the dishwasher for me?"
+_Avoid_: question, ask (alone)
+
 ## Running a plan
 
 **Outcome**:

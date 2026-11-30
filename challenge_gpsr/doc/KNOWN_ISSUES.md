@@ -27,6 +27,9 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 20 | When segmentation finds nothing, find takes the nearest entity of that type anywhere | Bug (robot_smach_states) | Fixed in 3f |
 | 21 | In simulation the banana on the dinner table is not found | Limitation (sim perception) | Open: check with P1 |
 | 22 | GPSR with `skip:=false` may wait for the next command inside the previous one's callback | Bug, suspected from the code (GPSR) | To check: before GPSR runs with skip false |
+| 23 | GPSR asks a question of the planner again and again until it is answered | Bug (GPSR) | Open: with #22 |
+| 24 | The action server lowercases the whole recipe, also sentences to say or to ask | Bug (cosmetic) | Open |
+| 25 | Typed answers are parsed with the NER model by the hmi, though GPSR with the llm parser only uses the sentence | Limitation (hmi branch `feature/bert-gpsr`, not ours) | Open: when the hmi branch is decided |
 
 ## 1. A coke can is not recognised as a drink
 
@@ -321,4 +324,28 @@ Only then does the engine's own `_start_new_conversation` run for the previous c
 command's record and reset its state while its task runs. With `skip:=true` (used for the 3f tests) the order is right.
 To check in simulation with `_skip:=false _restart:=true` before GPSR runs that way; a fix would leave waiting for the
 next command to `_start_new_conversation` only.
+
+## 23. GPSR asks a question of the planner again and again until it is answered
+
+Seen on 2026-11-30 (3g, simulation H2): after the planner asked "where can I find one?", GPSR's
+`_on_request_missing_information` asked it again after every hmi timeout (10 s) for as long as nobody answered, without
+a limit. The engine's own limit (`MAX_FOLLOW_UPS`) counts answers, not timeouts. Wanted: after a few unanswered
+tries, end the command like a help request without an answer (`no answer`). To fix with #22 (both are GPSR's waiting
+loops).
+
+## 24. The action server lowercases the whole recipe, also sentences to say or to ask
+
+`server.py` `_add_action_cb` reads `goal.recipe.lower()`, so a `say` or `ask-for-help` sentence is spoken and reported in
+lowercase ('I asked "i cannot reach the cabinet. could you ..."'). Harmless for speech, odd in reports and logs. Fix:
+lowercase the names the recipe matches on (actions, ids), not the sentences.
+
+## 25. Typed answers are parsed with the NER model by the hmi
+
+Found on 2026-11-30 (3g, simulation). The hmi branch `feature/bert-gpsr` (work in progress, not of this feature) parses
+every sentence of the string topic answerer with the BERT NER model (`hmi/common.py` `parse_sentence`): about 3 s,
+longer for the first sentence after a start. GPSR with the llm parser passes only the sentence on
+(`gpsr.py`: `user_to_robot_text(sentence)`), so the language model plans it and the NER result is thrown away; but the
+parse can make a typed answer miss the hmi's 10 s window. Speech on the real robot goes through dragonfly, which does
+not use this. Options for whoever owns the hmi branch: parse with the grammar (CFG) again, or only when the caller
+asks for semantics. The test tools give a typed command again at the next question (robot-sim profile).
 
