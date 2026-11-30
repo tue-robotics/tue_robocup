@@ -20,14 +20,14 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 13 | In simulation, the drive after a grasp does not move | Limitation (sim) | Logged, not planned: not seen on the real robot |
 | 14 | The grasp check is not calibrated on the real HERO | To do on the robot | Before relying on 3c on HERO |
 | 15 | Set-up trusts the arms' records of what they hold | To test on the robot | Since 3d |
-| 16 | In simulation the grasp check cannot tell a held apple from an empty gripper | Limitation (sim) | Open: decision on the simulator's calibration |
+| 16 | In simulation the grasp check cannot tell a held apple from an empty gripper | Limitation (sim) | Option A applied (simulator calibration, line at -0.01), measured; margins thin |
 | 17 | Placing and grasping disturb other objects, and a placed object can roll off | Limitation (no check yet) | With perception: an `on` fact checked after place |
-| 18 | action_server's tests fail when the whole folder runs: one test file leaves state behind, and the OpenAI backend tests need the `openai` package | Bug (tests) | Open: before the next change to the recipe harness |
+| 18 | action_server's tests fail when the whole folder runs: one test file leaves state behind, and the OpenAI backend tests need the `openai` package | Bug (tests) | Fixed in the closing step of item 3 |
 | 19 | GPSR resets the world model and opens the gripper before every command | Bug (GPSR) | Fixed in 3f (`Robot.reset` options) |
 | 20 | When segmentation finds nothing, find takes the nearest entity of that type anywhere | Bug (robot_smach_states) | Fixed in 3f |
 | 21 | In simulation the banana on the dinner table is not found | Limitation (sim perception) | Open: check with P1 |
-| 22 | GPSR with `skip:=false` may wait for the next command inside the previous one's callback | Bug, suspected from the code (GPSR) | To check: before GPSR runs with skip false |
-| 23 | GPSR asks a question of the planner again and again until it is answered | Bug (GPSR) | Open: with #22 |
+| 22 | GPSR with `skip:=false` may wait for the next command inside the previous one's callback | Bug (GPSR) | Fixed in the closing step of item 3 |
+| 23 | GPSR asks a question of the planner again and again until it is answered | Bug (GPSR) | Fixed in the closing step of item 3 |
 | 24 | The action server lowercases the whole recipe, also sentences to say or to ask | Bug (cosmetic) | Open |
 | 25 | Typed answers are parsed with the NER model by the hmi, though GPSR with the llm parser only uses the sentence | Limitation (hmi branch `feature/bert-gpsr`, not ours) | Open: when the hmi branch is decided |
 
@@ -348,4 +348,28 @@ longer for the first sentence after a start. GPSR with the llm parser passes onl
 parse can make a typed answer miss the hmi's 10 s window. Speech on the real robot goes through dragonfly, which does
 not use this. Options for whoever owns the hmi branch: parse with the grammar (CFG) again, or only when the caller
 asks for semantics. The test tools give a typed command again at the next question (robot-sim profile).
+
+Closing step of item 3 (2026-11-30):
+
+- #18: `test_grammar_test.py` now restores `ROBOT_ENV` after itself, and the tests of the optional OpenAI backend are
+  skipped with their reason when the `openai` package is not installed. `pytest test` in action_server: 192 passed,
+  6 skipped (was 11 failed).
+- #22 confirmed in simulation (GPSR `_skip:=false _restart:=true`, three commands): the second command was heard inside
+  the first one's callback, while the engine still waited for the robot, answered "hold on" and dropped; then GPSR
+  asked again. Fixed in `gpsr.py`: `task_finished` drives to the meeting point and reports, the engine's
+  `_start_new_conversation` ends the command (memory) and then listens; after goodbye GPSR asks for no more commands.
+  Run again: every command handled and remembered, one wait per command.
+- #23 fixed in `gpsr.py`: a question not answered 3 times (3 x 20 s) ends the command ("I did not get an answer, so I
+  stopped"; remembered as not done) and GPSR listens for the next command. Seen in the same simulation run.
+
+Option A of #16, 2026-11-30 (decided by the user, measured): the simulator's `min_opening_above_closed` is 0.07, so the
+line between empty and something between the fingers is at -0.01 (was -0.03). Measured with sim-validation
+`gripper_opening_truth.py` (the gripper closed five times in the air, and five times with an apple held between the
+fingers while closing; Gazebo as the truth): in the air -0.087 to -0.072 -> empty; apple not caught -0.090, -0.083 ->
+empty; apple between the fingers +0.233 to +0.245 (Gazebo: 6 cm from the palm) -> above the line (unknown without a
+weighed grasp, holding with one). The false holdings of 3f and 3g read -0.017 and -0.029: the fingers stopped part-way
+on something while Gazebo showed nothing held; with the new line they are empty. Held apples in earlier grasps read
++0.005 to +0.06. The margins are thin (0.007 and 0.015), and repeated full pick-ups could not be measured because the
+pick-up knocked the apples off the table (#17): grasp results in simulation are still compared with Gazebo. The real
+robot keeps its own calibration (#14).
 

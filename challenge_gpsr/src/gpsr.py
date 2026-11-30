@@ -18,6 +18,10 @@ import hmi
 from action_server import Client as ActionClient
 from conversation_engine import ConversationEngine
 
+#: A question to the user (missing information, the planner's question) that is not answered this many times ends the
+#: command (known issue #23): the user may have walked away
+MAX_UNANSWERED = 3
+
 
 class ConversationEngineWithHmi(ConversationEngine):
     def __init__(self, robot, grammar, command_target, knowledge, parser="ner", llm_fallback_to_ner=True):
@@ -35,6 +39,8 @@ class ConversationEngineWithHmi(ConversationEngine):
         self.tasks_to_be_done = 0
         self.tasks_done = 0
         self.finished = False
+        #: True when GPSR said goodbye (all tasks done or out of time): it no longer asks for commands
+        self.challenge_done = False
         self.start_time = rospy.get_time()
 
         self._tc_fuckup_time = 6.0  # The TC usually needs some time to get in position and out the way of the robot
@@ -68,8 +74,9 @@ class ConversationEngineWithHmi(ConversationEngine):
             self._say_to_user(message)
             self._say_to_user("I performed {} {} so far, still going strong!".format(self.tasks_done, "tasks" if self.tasks_done == 1 else "tasks"))
             self.timeout_count = 0
-
-            self._start_wait_for_command(self.knowledge.grammar, self.knowledge.grammar_target)
+            # Listening for the next command is left to the conversation engine (_start_new_conversation, right after
+            # this): it first ends this command (memory), then listens. Listening here, inside the task's callback,
+            # dropped the next command as "hold on" (known issue #22).
         else:
             rospy.logwarn("Not going to meeting point, challenge has param skip:=true set")
 
@@ -80,11 +87,13 @@ class ConversationEngineWithHmi(ConversationEngine):
                                      radius=0.3)
             self.robot.speech.speak("I'm done now. Thank you very much, and goodbye!", block=True)
             nwc.execute()
+            self.challenge_done = True
             return
 
     def _on_request_missing_information(self, description, grammar, target):
         rospy.loginfo("_request_missing_information('{}', '{}...', '{}')".format(description, grammar[:10], target))
 
+        unanswered = 0
         while not rospy.is_shutdown():
             try:
                 if self.give_examples:
@@ -112,6 +121,15 @@ class ConversationEngineWithHmi(ConversationEngine):
                     break
             except hmi.TimeoutException as e:
                 rospy.logwarn("HMI failed when getting command: {}" .format(e))
+                unanswered += 1
+                if unanswered >= MAX_UNANSWERED:
+                    # Nobody answers: end this command instead of asking forever (known issue #23)
+                    rospy.logwarn("[GPSR] No answer to '{}' after {} tries: ending the command".format(description,
+                                                                                                    unanswered))
+                    self._record_reply = "I did not get an answer, so I stopped."
+                    self._say_to_user(self._record_reply)
+                    self._start_new_conversation()
+                    return
                 self.robot.speech.speak(random.sample(self.knowledge.not_understood_sentences, 1)[0])
                 if self.timeout_count >= 3:
                     self.robot.hmi.restart_dragonfly()
@@ -135,6 +153,9 @@ class ConversationEngineWithHmi(ConversationEngine):
 
     def _start_wait_for_command(self, grammar, target):
         rospy.loginfo("_start_wait_for_command()")
+        if self.challenge_done:
+            rospy.loginfo("[GPSR] Done: not asking for another command")
+            return
 
         # Keep what the robot saw and holds: the next command may refer to it (memory, known issue #19)
         self.robot.reset(keep_world_model=True, keep_held=True)

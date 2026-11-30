@@ -200,7 +200,7 @@ increments that are each checked before the next, and is finished before the nex
 |---|---|---|---|
 | 1 | Connect the detector to the object list (section 5). | | Done |
 | 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
-| 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | 3a-3g done; closing step next, then the robot session |
+| 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Done in simulation (3a-3g and the closing step); the robot session follows |
 | S | Action registry: one descriptor per action (name, description, typed parameters, preconditions and effects as facts, the reasons it can give) from which the plan schema, the prompt, `compile_plan`, the describe text of a replan and the fact checks are made (4.4). First it makes today's shared frame; a schema with one shape per action replaces the frame only after a local model was measured on it with the replan set (L2). | 3 | |
 | P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
 | P2 | A classifier that matches object crops against the official pictures, behind `ed.classify` (vlm-or-llm 4.3, stage 2). | P1 | |
@@ -213,6 +213,7 @@ increments that are each checked before the next, and is finished before the nex
 | 6 | Sub-goals after an inspection (Q16, increment 4). | 5, P2-P3 | |
 | 7 | Pick and Place: goal facts and a greedy scheduler (vlm-or-llm 5.2); PDDL when the Finals need it. | 6, P4 | |
 | P5 | Fine-tune a detector on labels made by P2. | P2 | |
+| A1 | Speech to text with Whisper (local, on HERO's GPU) as an hmi server: free speech becomes text that the language model plans, and `robot.hmi.query` works unchanged for GPSR and the challenges (a grammar caller gets the sentence matched to its grammar). Today HERO hears only through dragonfly (a Windows PC, grammar-only; whether it runs on the robot is to check in the robot session) and picovoice (speech-to-intent for a few fixed contexts, not used by the hmi). Added 2026-11-30; may move earlier if missing speech blocks testing on the robot. GPU memory shared with L1 and perception: measure together (L2). | L1 | |
 | R | Robot independence: make GPSR, the LLM planner, the action server and the skills they use run on any robot (HERO, a humanoid with two hands and its own navigation), fixing the open points logged in 4.3. | all items above | Last |
 
 Open question for the design session of item S, 6 or 7: once actions have PDDL preconditions and effects, also use them to
@@ -532,7 +533,7 @@ plan the whole command (LLM, one call; memory of the last commands as facts)
 | 3e | The replan loop in conversation_engine, its budget, GPSR default `llm`; what happened as calls per plan step, the assessment (33i-33l) | scripted planner, the replan test set, one sim run with the LLM | Done (first sim run: "find an apple on the kitchen cabinet" failed there, replanned to the closet, found the shelf apple; checked in Gazebo); second sim run 2026-11-29, "bring me an apple from the cabinet": not found on the cabinet, replanned to the closet (assessment "food is usually kept" there), grasp failed, retried, "succeeded"; Gazebo: the apple never left the shelf, a false holding of the simulated grasp check, #16) |
 | 3f | Memory across commands, anchors (#3); GPSR's reset (#19) and find's empty look (#20) first (34a-34t) | regression tests, scripted planner, test-set cases, simulation scenarios S1-S8 | Done (34u-34w; S2, S4, S8 not run in simulation, covered by unit tests) |
 | 3g | Ask for help (35a-35j) | fake hmi, harness, test set, simulation H1-H7 | Done (H1 and H2 limited by #13) |
-| close | #22 (GPSR with `skip:=false`), #18 (the tests as one folder), the decision on #16 (with S2 and S4 of 34q) | simulation, unit tests | Planned after 3g (2026-11-30) |
+| close | #22 (GPSR with `skip:=false`), #23, #18 (the tests as one folder), the decision on #16 (with S2 and S4 of 34q) | simulation, unit tests | Done: #18, #22, #23 fixed; #16 option A applied and measured (KNOWN_ISSUES.md); S2, S4 not run (#13, #17) |
 | robot | On HERO: #14 (grasp check calibration), #15 (the arms' records), a short session of 3a-3f | real robot | Later, when the robot is available; until then item 3 is done in simulation |
 
 ## 6. Object lists
