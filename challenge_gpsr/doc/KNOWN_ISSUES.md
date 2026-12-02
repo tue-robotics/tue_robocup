@@ -30,6 +30,7 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 23 | GPSR asks a question of the planner again and again until it is answered | Bug (GPSR) | Fixed in the closing step of item 3 |
 | 24 | The action server lowercases the whole recipe, also sentences to say or to ask | Bug (cosmetic) | Open |
 | 25 | Typed answers are parsed with the NER model by the hmi, though GPSR with the llm parser only uses the sentence | Limitation (hmi branch `feature/bert-gpsr`, not ours) | Open: when the hmi branch is decided |
+| 26 | conversation_engine's CI fails: `ner_model` is not installable from GitHub | Bug (dependency; since 2026-11-13, not ours alone) | Open: the NER package on bert_ner's master, or a `feature/llm` branch there |
 
 ## 1. A coke can is not recognised as a drink
 
@@ -372,4 +373,17 @@ on something while Gazebo showed nothing held; with the new line they are empty.
 +0.005 to +0.06. The margins are thin (0.007 and 0.015), and repeated full pick-ups could not be measured because the
 pick-up knocked the apples off the table (#17): grasp results in simulation are still compared with Gazebo. The real
 robot keeps its own calibration (#14).
+
+## 26. conversation_engine's CI fails: `ner_model` is not installable from GitHub
+
+Found by running the CI locally (skill `tue-ci-local`, 2026-12-02); GitHub's CI of `conversation_engine` on
+`feature/llm` has been red since 2026-11-13. `engine.py` imports `ner_model.parser` (the NER parser, also the fallback
+of the llm parser), so the package and its three tests cannot even be imported without it. `package.xml` did not
+declare it (added on 2026-12-02: `exec_depend ner_model`), but declaring it is not enough: the ROS package `ner_model`
+only exists on the branch `feature/refined-ner-model` of `tue-robotics/bert_ner`; the master that the target
+`ros-ner_model` installs has no package.xml ("Does not contain a valid ROS package.xml").
+
+Ways out: merge the ROS package into bert_ner's master (the owners' decision), or push it on a `feature/llm` branch of
+bert_ner (CI tries that branch first), or import the NER parser only when it is used, as the engine already does for
+the llm planner, so the engine runs without it (NER is to be removed once the local LLM and VLM are validated, 36f).
 

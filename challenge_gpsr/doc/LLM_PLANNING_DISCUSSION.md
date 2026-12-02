@@ -10,7 +10,7 @@ Last updated: 2026-11-24
 
 | Repository | Branch | Note |
 |---|---|---|
-| action_server | `feature/llm` | Planner in `action_server/src/action_server/llm/`. Settings in `action_server/.env/llm.env` (not committed). |
+| action_server | `feature/llm` | Planner in `action_server/src/action_server/llm/`; its model through `llm_client` (the bringup's `parameters/llm/llm_client.yaml`, keys in `llm_client/.env/llm.env`, not committed). |
 | conversation_engine | `feature/llm` | `parser: llm` uses the planner, `llm_fallback_to_ner` falls back to the NER model. |
 | tue_robocup | `feature/llm` | Includes `fix/gpsr-python-interpreter` (`SegmentObjects` uses the YOLO labels instead of ED's removed `classify` service). `robocup_knowledge`: detector label map (section 5). `Find`: category matching. |
 | hero_bringup | `feature/llm` | `parameters/interaction/conversation_engine.yaml` (parser), `parameters/llm/task_planner.md` (instructions for the model), rgbd plugin: label map and threshold. |
@@ -201,7 +201,7 @@ increments that are each checked before the next, and is finished before the nex
 | 1 | Connect the detector to the object list (section 5). | | Done |
 | 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
 | 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Done in simulation (3a-3g and the closing step); the robot session follows |
-| L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). Moved before S on 2026-11-30: it has no prerequisites and unblocks P4, L2 and A1. | | |
+| L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). Moved before S on 2026-11-30: it has no prerequisites and unblocks P4, L2 and A1. | | Done 2026-12-02 (5e): `llama_server_ros` and `llm_client`, the planner on `for_job`, measured on the development machine, reviewed, CI passing locally. On HERO2: measure the candidates with perception running (`llm_measure.py`), which decides L2. |
 | P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. Includes a simulation test of the VLM against Gazebo's ground truth (user, 2026-12-02), counting only what is visible (occlusion), with a HERO2 candidate model. And a test set of real robot images from the user (also the paper's figures), with the expected answers, run like the replan test set. | L1 | |
 | S | Action registry: one descriptor per action (name, description, typed parameters, preconditions and effects as facts, the reasons it can give) from which the plan schema, the prompt, `compile_plan`, the describe text of a replan and the fact checks are made (4.4). First it makes today's shared frame; a schema with one shape per action replaces the frame only after a local model was measured on it with the replan set (L2). | 3 | |
 | P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
@@ -620,7 +620,28 @@ made while building, within the decisions above:
 - `robot_launch_files/launch/llm/llm_model_server.launch`; `hero_bringup.launch` includes it on `hero2` when
   `ROBOT_REAL` (argument `llm_model_server`); in simulation it is started by hand. Host `127.0.0.1`: HERO2 is the laptop with the GPU, where
   the challenges (with the planner) and perception run; HERO1 is the robot's own computer (user, 2026-12-02). If a
-  client ever runs elsewhere: host `0.0.0.0` and that client's `base_url` `http://hero2.local:8080/v1`.
+  client ever runs elsewhere: host `0.0.0.0` and that client's `base_url` `http://hero2.local:9931/v1`.
+- Port 9931 (llama-server's own default): 8080, chosen first, is taken by ED's web server and the mobile UI
+  (found by the end-of-L1 regression run, 2026-12-02).
+- CI as `yolo_onnx_ros`: the images `noetic` (CPU build) and `noetic-cu12.8.2-devel`. Decided by the user
+  (2026-12-02): with `nvcc` but no GPU answering (that image on GitHub's runners, or a robot with a broken driver) the
+  build compiles CUDA for our GPUs, 8.6 (RTX 3050 Laptop) and 8.9 (HERO2's RTX 4090 Laptop), not the CPU, so CI
+  compiles the CUDA code. CI downloads no model (`CI=true`). Both CI images are run locally before a push (skill
+  `tue-ci-local`).
+- CUDA is found as `yolo_onnx_ros` and `sam_onnx_ros` find it (`find_package(CUDAToolkit QUIET)`, option
+  `llama_server_ros_CUDA_ENABLED`, a status message without it), which also finds a toolkit in `/usr/local/cuda`
+  that is not on the `PATH`; llama.cpp compiles its own kernels, so the package also chooses the GPU architectures.
+
+**L1 complete (2026-12-02).** Built in four increments (L1a client, L1b server, L1c connected, L1d measured), then the
+end-of-L1 review: three independent reviews of the whole diff found real bugs (Claude Code failures that did not fall
+back, a key that could reach the log, the measurement tool asking the wrong job, a CPU build that stayed CPU, an
+interrupted download kept), all fixed with tests; the regression run found the port clash with ED (now 9931). Tests:
+llm_client 76, llama_server_ros 15, action_server 175, conversation_engine 37; the replan set with Claude 42 of 42 as
+before; GPSR in simulation planned through the node and succeeded. CI run locally as GitHub does (skill `tue-ci-local`):
+llama_server_ros (CPU and CUDA images), llm_client (with lint), action_server and robot_launch_files pass;
+conversation_engine fails on `ner_model` (KNOWN_ISSUES #26, before L1; fixed when bert_ner's package is merged);
+hero_bringup needs GitHub's deploy key (not run locally). Left for the robot: install on HERO2 (`tue-get install
+hero2`, CUDA 12.8), measure the four candidates with perception running, and choose the default model per job (L2).
 
 **L1c as connected (2026-12-02),** on this machine with the 0.8B stand-in (information only; the default planner stays
 Claude until L2):

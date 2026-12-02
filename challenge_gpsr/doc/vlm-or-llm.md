@@ -425,12 +425,13 @@ record). HERO2 with the candidates and perception running is still to be measure
 
 | Machine, model | Job | Median latency | Tokens in (cached) / out | Notes |
 |---|---|---|---|---|
-| RTX 3050 Laptop 4 GB, Qwen3.5-0.8B Q4_K_M (stand-in) | planner | 2.25 s alone, 1.90 s with the VLM | 3897 (3893) / 285 | prompt 648 ms first, 65 ms cached; about 130 tok/s; server 1.45 GB |
-| same | vlm (a simulated camera frame) | 0.70 s alone, 0.73 s with the planner | 347 (343) / 60 | |
+| RTX 3050 Laptop 4 GB, Qwen3.5-0.8B Q4_K_M (stand-in) | planner | 2.02 s alone, 1.68 s with the VLM | 3896 (3892) / 160-270 | prompt 651 ms first, 50 ms cached; about 140 tok/s; server 1.45 GB |
+| same | vlm (a simulated camera frame) | 0.45 s alone, 0.69 s with the planner | 347 (343) / 43 | |
 
 Generation dominates: a plan is 300 to 500 tokens, so shorter plans save more than a shorter prompt. A model that
-repeats itself is cut off at `max_tokens` (1024 for HERO's local server), which this stand-in did in about 1 of 5
-planner requests.
+repeats itself is cut off at `max_tokens` (1024 for HERO's local server), which this stand-in did in 4 of 20 planner
+requests. (Measured 2026-12-02, 10 rounds, after the end-of-L1 review fixed the tool: before, its planner rows had
+sent the VLM's question.)
 
 ## 7. Order of work
 
