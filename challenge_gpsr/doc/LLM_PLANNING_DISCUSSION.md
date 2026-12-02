@@ -201,20 +201,20 @@ increments that are each checked before the next, and is finished before the nex
 | 1 | Connect the detector to the object list (section 5). | | Done |
 | 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
 | 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Done in simulation (3a-3g and the closing step); the robot session follows |
+| L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). Moved before S on 2026-11-30: it has no prerequisites and unblocks P4, L2 and A1. | | |
+| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. | L1 | |
 | S | Action registry: one descriptor per action (name, description, typed parameters, preconditions and effects as facts, the reasons it can give) from which the plan schema, the prompt, `compile_plan`, the describe text of a replan and the fact checks are made (4.4). First it makes today's shared frame; a schema with one shape per action replaces the frame only after a local model was measured on it with the replan set (L2). | 3 | |
 | P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
 | P2 | A classifier that matches object crops against the official pictures, behind `ed.classify` (vlm-or-llm 4.3, stage 2). | P1 | |
 | P3 | YOLOE-26 prompted from the object list (5b; vlm-or-llm 4.3, stage 1). | P1 | |
 | 4 | Values between steps, bounded "for each", and the missing actions (count, compare, greet a described person, relay). | 3, S; P2-P3 to test object commands beyond the 14 objects COCO names | |
 | 5 | A world-state query for planning; plan the three commands together for the interleaving bonus. | 4, P2-P3 | |
-| L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). | | |
 | L2 | Measure local planners on the command table on HERO, with perception running (Q23). Then the replan test set (5d, 33k) becomes a CI test with the local model: the planner's output only, no robot, no simulation. | L1, 5 | |
-| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops. | L1 | |
 | 6 | Sub-goals after an inspection (Q16, increment 4). | 5, P2-P3 | |
 | 7 | Pick and Place: goal facts and a greedy scheduler (vlm-or-llm 5.2); PDDL when the Finals need it. | 6, P4 | |
 | P5 | Fine-tune a detector on labels made by P2. | P2 | |
 | A1 | Speech to text with Whisper (local, on HERO's GPU) as an hmi server: free speech becomes text that the language model plans, and `robot.hmi.query` works unchanged for GPSR and the challenges (a grammar caller gets the sentence matched to its grammar). Today HERO hears only through dragonfly (a Windows PC, grammar-only; whether it runs on the robot is to check in the robot session) and picovoice (speech-to-intent for a few fixed contexts, not used by the hmi). Added 2026-11-30; may move earlier if missing speech blocks testing on the robot. GPU memory shared with L1 and perception: measure together (L2). | L1 | |
-| R | Robot independence: make GPSR, the LLM planner, the action server and the skills they use run on any robot (HERO, a humanoid with two hands and its own navigation), fixing the open points logged in 4.3. | all items above | Last |
+| R | Robot independence: make GPSR, the LLM planner, the action server and the skills they use run on any robot (HERO, and COSMO: a Booster humanoid with two hands and its own navigation), fixing the open points logged in 4.3. | all items above | Last |
 
 Open question for the design session of item S, 6 or 7: once actions have PDDL preconditions and effects, also use them to
 check a plan the LLM wrote before the robot moves (a plan validator such as VAL: every step's preconditions hold in

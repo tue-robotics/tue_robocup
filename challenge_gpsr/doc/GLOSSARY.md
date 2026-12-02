@@ -50,6 +50,10 @@ What HERO asks a person about what they want, so that it can plan the command; t
 Example: "Which table?", "What would you like to eat?"
 _Avoid_: help request, clarification (in what HERO says)
 
+**HMI**:
+The channels through which a person and HERO exchange words and signs: speech recognition, speech, the head display, the web interface. It carries a command to the parser and HERO's questions and reports back; it does not plan.
+_Avoid_: HMI for the planner, the action server or the whole general-purpose robot (say "task planning" or "from language to action")
+
 **Help request**:
 A step in which HERO asks a person to do something in the world that HERO cannot do itself, and waits until they say it is done.
 Example: "Could you open the dishwasher for me?"
