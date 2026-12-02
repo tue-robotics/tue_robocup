@@ -596,7 +596,8 @@ made while building, within the decisions above:
 
 **L1b as built (2026-12-02).** `llama_server_ros` (MIT, like the user's `tensorrt_ros`; version = the llama.cpp release):
 
-- llama.cpp `v1.1.0` (llama.cpp moved from build numbers to versions in 2026), its source archive checked by SHA256,
+- llama.cpp `v1.1.0`, its latest stable release (the `bNNNN` builds, several a day, are prereleases), its source
+  archive checked by SHA256,
   built by ExternalProject as one static `llama-server`: CUDA for the building machine's GPU (`native`, a cache
   variable), no web page, no download support, and `GGML_OPENMP=OFF` (a static link loses libgomp; ggml's own thread
   pool instead, which matters little with every layer on the GPU). Without `nvcc` on the `PATH` it builds for the CPU
@@ -635,6 +636,14 @@ Claude until L2):
   but the 0.8B model saw only "chair, table" in a frame with a TV, the dinner table with apples and cokes, a shelf and
   bins. Quality is judged in P4 with a candidate model; the truth then has to drop what is hidden (the helper does not
   handle occlusion yet: objects behind a shelf's side panel were listed as in view).
+
+**L1d (2026-12-02).** `action_server/scripts/llm_measure.py` measures each job on its real work (alone, together, GPU
+memory per process); `llm_client` reports cached tokens and the server's timings, and caps an answer with `max_tokens`
+per backend (HERO's local server 1024; a model that repeats itself fails in seconds with a clear error instead of at the
+timeout; the cloud keeps the service's default, since Claude's reasoning counts against it). The engine research and
+the first measurements are in `vlm-or-llm.md` 6.1 and 6.2. Decided by the user: the LLM tools (smoke test, replan test
+set, measurement) stay together in action_server's `scripts/`, although the measurement also covers the VLM job; a
+tool moves only when where it lives would limit what it can do, not for naming or layering alone.
 
 ## 6. Object lists
 

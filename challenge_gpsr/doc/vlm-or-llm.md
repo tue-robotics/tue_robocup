@@ -385,13 +385,52 @@ Vendor scores and leaderboard scores come from different runs and settings and c
   unknown, or a short JSON. Turn thinking off: Qwen3.5 models "operate in thinking mode by default" [33].
 - **Stage 2 is light.** DINOv3 ViT-B and SigLIP 2 B have 86M parameters each. RoBorregos embeds 8 crops in 209 ms
   with TensorRT on an Orin (code comment, [21]).
-- **Serving needs no new protocol.** `backend.py` already serves "any server that speaks the OpenAI chat completions
-  API ... such as a local vLLM or Ollama". Ollama lists `qwen3.5` and `gemma4` with vision and tools, and llama.cpp's
-  server runs both with images [38]. The VLM tool is a second client of the same server, in its own process, so the
-  Python 3.8 of ROS Noetic does not constrain it.
+- **Serving needs no new protocol.** The planner and the VLM tools reach the model through `llm_client` (OpenAI chat
+  completions over plain HTTP, with images); the server is `llama_server_ros` (6.1). The model server is its own
+  process, so the Python 3.8 of ROS Noetic does not constrain it.
 - **Cloud.** The rules allow cloud services, but robots "must be able to operate safely" without them (HTP [53]). A
   cloud VLM can be stage 3 while the network is up, with the local model as fallback behind the same API. Gemini
   Robotics-ER 2 (vendor numbers: success detection 87.7% on images [11]) and Claude are options.
+
+### 6.1 Serving engine (decided 2026-12-02, LLM_PLANNING_DISCUSSION.md 5e, 36g)
+
+Research of 2026-12-02 for one multimodal model serving the planner and the VLM tools next to perception on the 16 GB
+laptop GPU, on Ubuntu 20.04:
+
+| Engine | Our models (Qwen3.5, Qwen3-VL, Gemma 4 with images) | For us |
+|---|---|---|
+| **llama.cpp `llama-server`** (MIT) | all, vision included [43][44] | **chosen**: JSON-schema output, images, parallel slots, uses exactly the GPU memory it is given; matched vLLM on a desktop 4090 under 32 concurrent requests [45]. Official CUDA binaries need Ubuntu 24.04, so it is built from source [46] |
+| vLLM (Apache-2.0) | all, official Qwen3.5 recipes [47] | fallback: same protocol; needs Python >= 3.11 and CUDA 13 (Docker, driver >= 580), preallocates GPU memory [48][49] |
+| Ollama (MIT) | Qwen3.5 and Gemma 4 | no: serves Qwen3.5 one request at a time whatever its settings (101.7 s to the first token at 32 concurrent on a 4090) [45] |
+| SGLang | Qwen3.5 vision from main / Docker | no small-GPU path [50] |
+| TensorRT-LLM / TensorRT Edge-LLM | Edge-LLM lists all three | no Ada / SM 89 wheels; aimed at Hopper, Blackwell, Jetson [51][52] |
+| ONNX Runtime GenAI (in process, like sam_onnx_ros) | no evidence of Qwen3.5 or Gemma 4 | no: and batching, caching and constrained output would be rebuilt [53] |
+| LMDeploy, ExLlamaV3, MLC-LLM | no Qwen3.5 vision / no Gemma 4 E4B / no Qwen3.5 | no [54][55] |
+
+Findings that shaped the client and the server:
+
+- **Qwen3.5's tool-call parsing has been buggy in every engine** (the model was trained on another tool format) [56][57]:
+  the planner asks for JSON-schema output, never native tool calls.
+- **Thinking is on by default** in Qwen3.5 [47]: the server runs with `--reasoning off`.
+- **Prefix caching on the hybrid Qwen3.5** (most layers recurrent) was reported unreliable in llama.cpp [58] and
+  experimental in vLLM [47]. Measured with llama.cpp v1.1.0 and Qwen3.5-0.8B it works for our planner (6.2): keep the
+  instructions byte-identical and the varying parts last.
+- **The `openai` SDK no longer supports Python 3.8** [59]: `llm_client` speaks plain HTTP with `requests`.
+
+### 6.2 Measured
+
+`action_server/scripts/llm_measure.py` measures each job on its real work (the planner's instructions, schema and a
+command; an image question), alone and both together, with the GPU memory of every process (`--output` for a JSON
+record). HERO2 with the candidates and perception running is still to be measured.
+
+| Machine, model | Job | Median latency | Tokens in (cached) / out | Notes |
+|---|---|---|---|---|
+| RTX 3050 Laptop 4 GB, Qwen3.5-0.8B Q4_K_M (stand-in) | planner | 2.25 s alone, 1.90 s with the VLM | 3897 (3893) / 285 | prompt 648 ms first, 65 ms cached; about 130 tok/s; server 1.45 GB |
+| same | vlm (a simulated camera frame) | 0.70 s alone, 0.73 s with the planner | 347 (343) / 60 | |
+
+Generation dominates: a plan is 300 to 500 tokens, so shorter plans save more than a shorter prompt. A model that
+repeats itself is cut off at `max_tokens` (1024 for HERO's local server), which this stand-in did in about 1 of 5
+planner requests.
 
 ## 7. Order of work
 
@@ -468,3 +507,20 @@ note's steps are there as:
 40. RuleBook `tasks/PickAndPlaceChallenge.tex` and `scoresheets/PickAndPlaceChallenge.tex`; https://github.com/RoboCupAtHome/RuleBook/tree/master/scoresheets
 41. RuleBook `tasks/HumanRobotInteractionChallenge.tex`; https://github.com/RoboCupAtHome/RuleBook/blob/master/tasks/HumanRobotInteractionChallenge.tex
 42. RoboCup 2026 Incheon object pictures; https://github.com/RoboCupAtHome/Incheon2026/tree/main/objects/known_objects
+43. llama.cpp, Qwen3.5 support, PR 19468; https://github.com/ggml-org/llama.cpp/pull/19468
+44. llama.cpp, Gemma 4 vision, PR 21309, and multimodal docs; https://github.com/ggml-org/llama.cpp/pull/21309 ; https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md
+45. "Ollama vs vLLM vs llama.cpp" (RTX 4090 measurements, updated 2026-11-29); https://computingforgeeks.com/ollama-vs-vllm-vs-llama-cpp/
+46. llama.cpp releases and release workflow (built in Ubuntu 24.04); https://github.com/ggml-org/llama.cpp/releases ; https://raw.githubusercontent.com/ggml-org/llama.cpp/master/.github/workflows/release.yml
+47. vLLM Qwen3.5 recipes; https://docs.vllm.ai/projects/recipes/en/latest/Qwen/Qwen3.5.html ; https://recipes.vllm.ai/Qwen/Qwen3.5-4B.md
+48. vLLM GPU installation; https://docs.vllm.ai/en/latest/getting_started/installation/gpu.html ; https://pypi.org/project/vllm/
+49. vLLM GPU memory; https://discuss.vllm.ai/t/interpret-process-memory-metrics-available-from-metrics-endpoint/1260
+50. SGLang Qwen3.5; https://docs.sglang.io/basic_usage/qwen3_5.html
+51. TensorRT-LLM Qwen3.5 deployment guide; https://nvidia.github.io/TensorRT-LLM/latest/deployment-guide/deployment-guide-for-qwen3.5-on-trtllm.html
+52. TensorRT Edge-LLM supported models and support matrix; https://nvidia.github.io/TensorRT-Edge-LLM/user_guide/getting_started/supported-models.html ; https://nvidia.github.io/TensorRT-Edge-LLM/0.11.1/user_guide/getting_started/support-matrix.html
+53. ONNX Runtime GenAI; https://onnxruntime.ai/docs/genai/
+54. LMDeploy supported models; https://lmdeploy.readthedocs.io/en/latest/supported_models/supported_models.html
+55. ExLlamaV3; https://github.com/turboderp-org/exllamav3 ; MLC-LLM: https://github.com/mlc-ai/mlc-llm
+56. Ollama issue 14493 (Qwen3.5 tool calls); https://github.com/ollama/ollama/issues/14493
+57. llama.cpp issue 20198, and "Qwen3.5 tool calling" bug notes; https://github.com/ggml-org/llama.cpp/issues/20198 ; https://allanchan339.github.io/bug-fixes/2026/04/13/Qwen35-tool-calling.html
+58. llama.cpp issue 24714 (full prompt re-processing on hybrid models); https://github.com/ggml-org/llama.cpp/issues/24714
+59. openai on PyPI (Python requirement); https://pypi.org/project/openai/
