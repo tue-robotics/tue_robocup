@@ -17,6 +17,7 @@ set -u
 BRANCH="feature/llm"
 REPOS=(
     action_server         # the LLM task planner (action_server.llm)
+    llm_client            # how the planner and the VLM tools reach a model (tue-get install ros-llm_client)
     conversation_engine   # parser: llm
     tue_robocup           # GPSR, robocup_knowledge (object list, detector labels), Find
     hero_bringup          # planner instructions, parser setting, rgbd plugin configuration

@@ -566,6 +566,34 @@ VLM perception on the robot; Claude for development and testing and as a cloud o
 | 36t | Tests: unit tests in CI with a fake HTTP server (requests, images, schema, errors, the cloud -> local fallback); by hand on this machine `llama_server_ros` with the small model and `llm_client` against it (a planner request, an image question); the replan test set once with the local small model (for information); the measurement tool on HERO2 later. |
 | 36u | Afterwards two skills: a new ROS1 package in the tue-robotics style (layout, CI, lint, docs submodule, tue-env target, the feature branch and checkout script), and running the model server (build, download, profiles, measure). |
 
+**L1a as built (2026-12-02).** `llm_client` holds every backend; action_server's `llm` keeps the planner only. Choices
+made while building, within the decisions above:
+
+- The configuration is `<robot>_bringup/parameters/llm/llm_client.yaml` (next to `task_planner.md`), found through
+  `$ROBOT_BRINGUP_PATH` as the instructions are (`$LLM_CLIENT_CONFIG` names another file), so `llm_client` reads it
+  without ROS. It has `backends` (named: provider, model, address, timeout, ...) and `jobs` (per job the profile in use
+  and the backend of each profile it has); one backend can serve both jobs (36a). `logging:` as in 36s.
+- `LLM_PROFILE` is read from the process environment (36q said `optenv` in a launch): the same for nodes and for the
+  scripts (`llm_smoke_test.py`, `llm_replan_test.py`), as `ROBOT_BRINGUP_PATH` is.
+- One interface for every way to a model, `Backend.generate(system_prompt, messages, schema, schema_name, images,
+  timeout)` -> `Completion` (36s called it `complete(messages, schema, images, timeout)`): `generate` says what the model
+  does for any model, and the system prompt comes first as in every backend. `OpenAIBackend`, `AnthropicBackend` (the
+  Messages API with a key: the Claude API, Foundry), `ClaudeCodeBackend` (the CLI with a developer's login) and `Job`
+  (the backend of a job, with the fallback) implement it, so the planner takes a job or a backend alike.
+- A new provider `model_server` for llama-server / vLLM: it needs a `base_url` and is never sent a key, so a key in
+  `llm.env` cannot reach a server on the robot's network.
+- The YAML names everything but secrets; `llm.env` (now in `llm_client/.env/`, untracked) only gives keys and the
+  addresses of one's own Azure / Foundry resource; a key in the YAML is refused. `action_server/.env/llm.env` is no
+  longer read; `LLMPlanner.from_config()` replaces `from_settings()`; the shim modules in action_server are gone.
+- The fallback (36n) is decided per request from the error: `BackendError.unavailable` (no connection, timeout, HTTP
+  5xx, 408, 429, 529, the Claude Code CLI missing or too slow). Every request tries the cloud first; with the network
+  down each request waits for the cloud's error first (fast for no connection, the timeout for a hanging service). A
+  pause of the cloud after a failure is left until it is measured on the robot.
+- `llm_client` logs with standard `logging`; the planner forwards the `llm_client` logger to rospy, so a fallback
+  (always) and every request (with `logging: true`) reach the screen and `/rosout`.
+- Images: encoded JPEG or PNG bytes, put before the text of the last user turn (OpenAI-compatible: `image_url` data URL;
+  Anthropic: base64 image block). `claude_code` takes no images (an error, not a fallback).
+
 ## 6. Object lists
 
 **2027:** not published yet. The rulebook (2027 Rev-1 draft, §3.2.5) says the TC publishes at least 30 objects on the
