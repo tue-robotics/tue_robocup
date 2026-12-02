@@ -202,7 +202,7 @@ increments that are each checked before the next, and is finished before the nex
 | 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
 | 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Done in simulation (3a-3g and the closing step); the robot session follows |
 | L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). Moved before S on 2026-11-30: it has no prerequisites and unblocks P4, L2 and A1. | | |
-| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. | L1 | |
+| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. Includes a simulation test of the VLM against Gazebo's ground truth (user, 2026-12-02), counting only what is visible (occlusion), with a HERO2 candidate model. And a test set of real robot images from the user (also the paper's figures), with the expected answers, run like the replan test set. | L1 | |
 | S | Action registry: one descriptor per action (name, description, typed parameters, preconditions and effects as facts, the reasons it can give) from which the plan schema, the prompt, `compile_plan`, the describe text of a replan and the fact checks are made (4.4). First it makes today's shared frame; a schema with one shape per action replaces the frame only after a local model was measured on it with the replan set (L2). | 3 | |
 | P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
 | P2 | A classifier that matches object crops against the official pictures, behind `ed.classify` (vlm-or-llm 4.3, stage 2). | P1 | |
@@ -620,6 +620,21 @@ made while building, within the decisions above:
   `ROBOT_REAL` (argument `llm_model_server`); in simulation it is started by hand. Host `127.0.0.1`: HERO2 is the laptop with the GPU, where
   the challenges (with the planner) and perception run; HERO1 is the robot's own computer (user, 2026-12-02). If a
   client ever runs elsewhere: host `0.0.0.0` and that client's `base_url` `http://hero2.local:8080/v1`.
+
+**L1c as connected (2026-12-02),** on this machine with the 0.8B stand-in (information only; the default planner stays
+Claude until L2):
+
+- The planner with `LLM_PROFILE=local`: every answer parsed and followed the schema; the replan test set gave 12 of 21
+  answers sensible, about 2 s a case (41 s for the set). Claude (Sonnet, effort low) gave 42 of 42 over two runs
+  of the same 21 cases (35j); the 0.8B model is too small to plan, as expected. The real candidates are measured on HERO2 (L1d).
+- The server reuses the cache of the identical instructions: the second planner request evaluated 20 new tokens, not
+  3886 (0.10 s instead of 0.63 s). Generation is the cost (about 7 ms a token here, 300 to 470 tokens a plan): shorter
+  plans will matter more than a shorter prompt.
+- The VLM on a simulated camera frame (sim-validation `vlm_camera_check.py`: HERO's head camera, truth from Gazebo's
+  models projected into the camera): the chain works (ROS image -> JPEG -> `vlm` job -> answer, 0.66 s, 361 tokens),
+  but the 0.8B model saw only "chair, table" in a frame with a TV, the dinner table with apples and cokes, a shelf and
+  bins. Quality is judged in P4 with a candidate model; the truth then has to drop what is hidden (the helper does not
+  handle occlusion yet: objects behind a shelf's side panel were listed as in view).
 
 ## 6. Object lists
 
