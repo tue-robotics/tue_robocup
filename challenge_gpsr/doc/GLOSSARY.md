@@ -123,6 +123,14 @@ _Avoid_: synonym
 
 ## Perception
 
+**VLM**:
+The job of answering a question about an image in words: what a person wears, whether a door is open. One of perception's sources, never the only judge of a step.
+_Avoid_: LLM (that is the planning job, even when one model does both), "the model"
+
+**Model server**:
+The process on the robot that runs a model and answers the planner and perception.
+_Avoid_: "the LLM" (for the process), backend (the client's adapter to a server or service)
+
 **Detector**:
 The model that finds things in a camera image and names each with a detector label.
 _Avoid_: classifier, YOLO (when the role is meant, not the model)
