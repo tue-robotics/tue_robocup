@@ -594,6 +594,33 @@ made while building, within the decisions above:
 - Images: encoded JPEG or PNG bytes, put before the text of the last user turn (OpenAI-compatible: `image_url` data URL;
   Anthropic: base64 image block). `claude_code` takes no images (an error, not a fallback).
 
+**L1b as built (2026-12-02).** `llama_server_ros` (MIT, like the user's `tensorrt_ros`; version = the llama.cpp release):
+
+- llama.cpp `v1.1.0` (llama.cpp moved from build numbers to versions in 2026), its source archive checked by SHA256,
+  built by ExternalProject as one static `llama-server`: CUDA for the building machine's GPU (`native`, a cache
+  variable), no web page, no download support, and `GGML_OPENMP=OFF` (a static link loses libgomp; ggml's own thread
+  pool instead, which matters little with every layer on the GPU). Without `nvcc` on the `PATH` it builds for the CPU
+  and warns.
+- Models (36i, 36o): `cmake/models.cmake` pins each model by Hugging Face revision and SHA256, Q4_K_M with an F16
+  projector: unsloth's conversions of Qwen3.5 0.8B / 4B / 9B and Gemma 4 E4B, Qwen's own Qwen3-VL 4B (ggml-org's
+  have Q4_0 / BF16 only and no 9B). Downloaded with `file(DOWNLOAD ... EXPECTED_HASH)`, which skips a file that is
+  there with the right SHA256, into `build/llama_server_ros/resources/<name>/model.gguf` and `mmproj.gguf`.
+- The model list per machine is the environment variable `LLAMA_SERVER_ROS_MODELS` (or `-D` of the same name),
+  exported by the machine's tue-env target: `hero2/setup` lists the four candidates; default the 0.8B one.
+  `ros-llama_server_ros` itself does not install CUDA (the old `cuda` target would purge CUDA 12); the machine's
+  target does, as `hero2` does.
+- The robot's settings are `<robot>_bringup/parameters/llm/llm_model_server.yaml` (model, alias `local`, host, port,
+  context, parallel, GPU layers, reasoning off); `start_llama_server` turns them into the command line, checks the
+  model is downloaded (else says which are and how to get it) and becomes `llama-server`; `LLAMA_SERVER_ROS_MODEL`
+  picks another downloaded model (the 0.8B one on a development machine). `check_model_server` is the health check
+  (`/health`, `/v1/models`, `/props`), with a wait while the model loads.
+- Context 32768 tokens for 2 parallel requests (16384 each), not 8192: the planner's request alone is about 4200
+  tokens with Qwen's tokenizer (measured), more with history and memory.
+- `robot_launch_files/launch/llm/llm_model_server.launch`; `hero_bringup.launch` includes it on `hero2` when
+  `ROBOT_REAL` (argument `llm_model_server`); in simulation it is started by hand. Host `127.0.0.1`: HERO2 is the laptop with the GPU, where
+  the challenges (with the planner) and perception run; HERO1 is the robot's own computer (user, 2026-12-02). If a
+  client ever runs elsewhere: host `0.0.0.0` and that client's `base_url` `http://hero2.local:8080/v1`.
+
 ## 6. Object lists
 
 **2027:** not published yet. The rulebook (2027 Rev-1 draft, §3.2.5) says the TC publishes at least 30 objects on the
