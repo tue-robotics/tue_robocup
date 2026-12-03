@@ -130,6 +130,38 @@ def description_satisfies(held, wanted, knowledge):
     return held_category is not None and wanted_type is None and _same(held_category, wanted_category)
 
 
+#: The colours a description can name, of a person's clothes or of an object (one list for both; the rulebook's colours
+#: plus green, brown, purple and pink)
+COLOURS = ("black", "blue", "brown", "gray", "green", "orange", "pink", "purple", "red", "white", "yellow")
+
+#: What each attribute of an object means, for whoever has to judge it from a picture (the VLM). type and category are
+#: those of a description; color the main colour, from COLOURS
+OBJECT_ATTRIBUTE_MEANINGS = {
+    "type": "which object of the list it is",
+    "category": "which group of objects it belongs to",
+    "color": "its main colour",
+}
+
+
+def object_attributes_to_describe(knowledge, color=False):
+    """
+    The attributes of an object and their values as describing an object answers them: its type and category from the
+    environment's object list, and its colour when asked (a command may describe an object by its colour).
+
+    Example, with impuls: object_attributes_to_describe(knowledge, color=True) ->
+        {"type": ("apple", "banana", ..., "water"), "category": ("cleaning_stuff", ..., "snack"),
+         "color": ("black", "blue", ..., "yellow")}
+
+    :param knowledge: the 'common' knowledge of the environment (object_names, object_categories)
+    :param color: whether to ask for the colour
+    :return: dict attribute -> tuple of values, sorted (the same text in every request)
+    """
+    attributes = {"type": tuple(sorted(knowledge.object_names)), "category": tuple(sorted(knowledge.object_categories))}
+    if color:
+        attributes["color"] = COLOURS
+    return attributes
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # People
 #
@@ -142,9 +174,38 @@ def description_satisfies(held, wanted, knowledge):
 PERSON_ATTRIBUTES = {
     "gesture": ("waving", "raising_left_arm", "raising_right_arm", "pointing_left", "pointing_right"),
     "pose": ("sitting", "standing", "lying"),
-    "clothing_color": ("black", "blue", "gray", "orange", "red", "white", "yellow"),
+    "clothing_color": COLOURS,
     "garment": ("blouse", "coat", "jacket", "shirt", "sweater", "t_shirt"),
 }
+
+#: What each attribute of a person means, for whoever has to judge it from a picture (the VLM)
+PERSON_ATTRIBUTE_MEANINGS = {
+    "gesture": (
+        "what the person does with their arms; left and right are the person's own; waving rather than a raised arm "
+        "when both fit"
+    ),
+    "pose": "whether the person sits, stands or lies",
+    "clothing_color": "the main colour of the garment",
+    "garment": "the outermost garment on the upper body",
+}
+
+#: The gesture of a person who makes none. A description never asks for it; describing a person may answer it.
+NO_GESTURE = "none"
+
+
+def person_attributes_to_describe():
+    """
+    The attributes of a person and their values as describing a person answers them: those of PERSON_ATTRIBUTES, and
+    for gesture also NO_GESTURE (seen, no gesture), which differs from not knowing.
+
+    Example: person_attributes_to_describe()["gesture"] -> ("waving", ..., "pointing_right", "none")
+
+    :return: dict attribute -> tuple of values
+    """
+    attributes = dict(PERSON_ATTRIBUTES)
+    attributes["gesture"] = PERSON_ATTRIBUTES["gesture"] + (NO_GESTURE,)
+    return attributes
+
 
 #: Attributes that perception cannot see yet: they are accepted, but not checked
 UNCHECKABLE_PERSON_ATTRIBUTES = ("garment",)

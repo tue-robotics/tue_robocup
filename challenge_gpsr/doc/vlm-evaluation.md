@@ -1,0 +1,181 @@
+# VLM evaluation on our photos: describe and check, per model, against today's networks
+
+Measured 2026-12-03 (P4a, [LLM_PLANNING_DISCUSSION.md](LLM_PLANNING_DISCUSSION.md) 5f, decisions 37l-37p). This note
+holds the results and what they mean for decisions; [vlm-or-llm.md](vlm-or-llm.md) holds the research behind the
+design and points here. A new model or a new photo set is a new run: add its rows and keep the date.
+
+## What was measured
+
+- **Photos.** 18 photos taken in the lab with a phone, scaled to the robot camera's 640 px long side before anything
+  sees them:
+  - 4 of a person (one person, sitting and standing, waving);
+  - 9 of a table with a coke, doritos, a bottle, a toy and red pliers;
+  - 3 of a cabinet (open and closed);
+  - 2 close-ups (a device in a cabinet, a locker lock).
+
+  The photos and their expected answers (`expected_vlm_answers.yaml`) are in `~/data/vlm_eval`, outside git: they
+  show a person, who consented to the paper only.
+- **Tasks**, with the vocabularies the robot uses (impuls object list, `PERSON_ATTRIBUTES`):
+  - *describe*: 139 attribute answers per view (type, category and colour of objects; gesture, pose, clothing colour
+    and garment of people);
+  - *check*: 120 statements about a subject per view (58 true, 62 false), and 65 about the whole photo (36 true,
+    29 false).
+- **Views** (37j):
+  - crop: the box with a 10% margin;
+  - context: twice the box;
+  - marked: the whole photo with the box drawn on it;
+  - whole: the photo, no subject.
+- **Boxes.** *Expected* boxes are drawn by us and measure the VLM alone. *Detector* boxes are what the robot would get:
+  - objects: YOLO26m at confidence 0.4 through the impuls label map, matched to the expected box by IoU;
+  - people: YOLOv8-pose;
+  - furniture: the map's box.
+
+  A subject the detector does not find is *missed*.
+- **Scores.**
+  - describe: the share of attribute answers that are right. "unknown" (declined), missed and failed count as not
+    right.
+  - check: balanced accuracy, the mean of the share right on true and on false statements, so always answering
+    "yes" scores 0.5.
+- **Machine.** The models ran on the development laptop (RTX 3050 Laptop, 4 GB, model partly on the CPU, about
+  10 tok/s for the 4B), not on HERO: the latencies show the order between models, not HERO's speed. Claude Sonnet
+  ran through Claude Code (cloud). One run per model; no repeats.
+
+## Results
+
+### describe: accuracy per view (expected boxes)
+
+| Model | crop | context | marked | Median latency |
+|---|---|---|---|---|
+| Claude Sonnet (cloud) | **0.97** | **0.97** | **0.97** | 3.2 s |
+| Qwen3.5-9B | 0.88 | 0.78 | 0.76 | 15.9 s |
+| Qwen3.5-4B | 0.83 | 0.75 | 0.75 | 9.5 s |
+| Qwen3-VL-4B | 0.76 | 0.73 | 0.65 | 5.8 s |
+| Qwen3.5-0.8B | 0.63 | 0.55 | 0.49 | **1.0 s** |
+| Gemma-4-E4B | 0.54 | 0.29 | 0.15 | 8.4 s (37% timed out) |
+
+### check: balanced accuracy per view (expected boxes) and of the whole photo
+
+| Model | crop | context | marked | whole photo | Median latency |
+|---|---|---|---|---|---|
+| Claude Sonnet (cloud) | **0.99** | **1.00** | **0.98** | **0.99** | 3.0 s |
+| Qwen3.5-9B | 0.94 | 0.97 | 0.97 | 0.95 | 7.1 s |
+| Qwen3.5-4B | 0.95 | 0.95 | 0.94 | 0.90 | 4.3 s |
+| Qwen3-VL-4B | 0.91 | 0.93 | 0.85 | **0.99** | 4.4 s |
+| Qwen3.5-0.8B | 0.87 | 0.83 | 0.78 | 0.81 | **0.5 s** |
+| Gemma-4-E4B | 0.93 | 0.94 | 0.76 | 0.76 | 6.2 s (37% timed out) |
+
+### Robot resolution against the full photo (Claude Sonnet)
+
+The same run with the photos at their own size (1536 x 2048), as a reference for what the robot camera's resolution
+costs:
+
+| | describe crop | context | marked | check crop | context | marked | whole photo |
+|---|---|---|---|---|---|---|---|
+| Robot resolution (640 px) | 0.97 | 0.97 | 0.97 | 0.99 | 1.00 | 0.98 | 0.99 |
+| Full size | 1.00 | 1.00 | 0.99 | 0.99 | 1.00 | 0.99 | 0.98 |
+
+At full size even the edge-on pliers are named. At the robot's resolution, describe loses about 3 points, all of them
+on that small, thin object. Check does not change.
+
+### VLMs against today's networks (crop, expected boxes)
+
+The networks are what the robot uses now:
+- objects: YOLO26m with the impuls label map gives type and category; `image_recognition_color_extractor` gives
+  colour;
+- people: the people pipeline (YOLOv8-pose keypoints with `PeopleRecognizer3D`'s rules for gesture and pose, the
+  colour extractor on the shirt region); nothing gives the garment.
+
+| Attribute (answers) | Networks | Claude | Qwen3.5-9B | Qwen3.5-4B | Qwen3-VL-4B | Qwen3.5-0.8B | Gemma-4-E4B |
+|---|---|---|---|---|---|---|---|
+| Object type (41) | 0.00 | 0.95 | 0.85 | 0.71 | 0.73 | 0.44 | 0.27 |
+| Object category (41) | 0.22 | 0.95 | 0.80 | 0.78 | 0.49 | 0.37 | 0.44 |
+| Object colour (41) | 0.10 | 1.00 | 0.95 | 1.00 | 0.95 | 0.95 | 0.73 |
+| Clothing colour (4) | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Garment (4) | none | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Pose (4) | 0.50 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Gesture (4) | 0.00 | 1.00 | 1.00 | 0.50 | 1.00 | 1.00 | 1.00 |
+
+Of the 41 object answers, YOLO left 26 without a detection and declined 11 more (no colour, or a class outside the
+label map). The networks' waving rule needs the wrist 0.2 m above the shoulder; in these photos it was about 8 px
+above it.
+
+### Qwen3.5-4B with the robot's detector boxes
+
+| | crop | context | marked |
+|---|---|---|---|
+| describe | 0.39 | 0.33 | 0.34 |
+| check (balanced, of the subjects found) | 0.97 | 0.93 | 0.91 |
+
+78 of the 139 attribute answers and 46 of the 120 statements per view were *missed*: YOLO found no box for the
+subject, so the VLM was never asked. The VLM's own accuracy on what was found stays as with expected boxes.
+
+### Mistakes that repeat
+
+- **The person's left and right.** The Qwen models answer from the viewer's side:
+  - "the person raises their left arm" (true) was answered no 6 times by the 4B and 9 times by the 9B;
+  - the 4B describes the waving person as raising_right_arm in 2 of 4 photos.
+
+  Claude made no such mistake. The prompt already says "the person's own left/right" (`PERSON_ATTRIBUTE_MEANINGS`).
+- **Thin objects seen from the side.** The pliers seen edge-on (a box of about 60 x 20 px) became a knife (category
+  cutlery) for Claude, the 9B and the 4B alike. At full resolution Claude names them, so this is the camera's
+  resolution, not the model: moving closer or looking again helps.
+- **Unlisted objects.** For objects not in the impuls list (the pliers, the toy), the 4B often declines ("unknown")
+  where Claude and the 9B use "other" with words ("red pliers"). Declining is the safe failure.
+- **Seeing what is not there.** "There is a cup on the table" (false) was answered yes 3 times by the 4B and once by
+  the 9B. The "lean towards success" bias ([vlm-or-llm.md](vlm-or-llm.md) 8) is visible, but small.
+- **Gemma 4 E4B writes too much.** Its answers run to about 350 tokens (about 30 s at 12 tok/s), past the job's 30 s
+  timeout: 207 of 560 requests failed, spread over the whole run. The 0.8B repeated itself until `max_tokens` (1024)
+  twice.
+
+## What this means for decisions
+
+1. **The detector is the bottleneck, not the VLM.** With the robot's boxes, describe falls from 0.83 to 0.39 because
+   YOLO finds about half of the objects (it never finds the coke or the doritos; it calls the pliers scissors). This
+   confirms the order of work: stage 1 (P3, YOLOE prompted from the object list) and stage 2 (P2, the gallery) before
+   leaning on the VLM.
+2. **The VLM beats today's networks** on every object attribute (type, category, colour) and on the garment, which no
+   network gives. Clothing colour is equal. For the people attributes the set is 4 photos of one person: enough to
+   keep the VLM as a source behind the same interface (P4b), not enough to replace the pose network for gesture.
+   Left/right is the Qwen models' weak point, so a left/right gesture should stay with the keypoints until the
+   real-robot test says otherwise.
+3. **Ask about the crop.**
+   - describe: crop is the best view for every local model (0.83 vs 0.75 for the 4B).
+   - check: the views are within a few points, so check keeps context as its default (37j), and crop and marked
+     remain allowed.
+   - Marked is the worst view for the smaller models.
+4. **Model on HERO: Qwen3.5-4B stays the choice.**
+   - The 9B is better at describe (0.88 vs 0.83) and in its answers for unlisted objects, but at twice the latency
+     and about twice the memory. Measure both on HERO with perception running before switching (vlm-or-llm.md 6).
+   - Qwen3-VL-4B is the best local model for whole-photo checks (0.99) but weak on category (0.49).
+   - The 0.8B is fast enough for checks in a loop (0.5 s, 0.87) but not for describe.
+   - Gemma 4 E4B is out unless its answers are capped.
+5. **Claude through Claude Code is the reference** (0.97 to 1.00 at about 3 s). It is a candidate cloud backend for
+   the `vlm` job while the network is up, with the local model as fallback (`profile: cloud` in llm_client.yaml).
+
+## Limits
+
+- **A small set from one place:** one person, one table and one cabinet, photographed by a phone in one session. Each
+  people attribute has 4 answers, so 0.50 is two mistakes.
+- **One run per model.** Answers vary between runs; differences of a few points are within that variation.
+- **Not HERO's camera or speed.** Photos are scaled to 640 px but come from a phone; latencies are from the
+  development laptop. Only Claude was run at full size.
+- **We wrote the expected answers.** Unclear statements are left out (`expected: null`). Two are still open: what
+  the device in the cabinet is, and whether the lock is locked.
+
+## How to rerun
+
+From `action_server/action_server/scripts`, with the model server running the model to test (the
+`llm-model-server` skill, step 5):
+
+```bash
+LLM_PROFILE=local python3 vlm_photo_test.py --workers 2 --label qwen3.5-4b --output runs/qwen3.5-4b.json
+LLM_PROFILE=local python3 vlm_photo_test.py --boxes expected detector --label qwen3.5-4b-robot --output runs/robot.json
+LLM_PROFILE=cloud python3 vlm_photo_test.py --full-size --label claude-full-size --output runs/claude-full.json
+python3 vlm_photo_test.py --report runs/*.json                       # the tables above, judged by the current answers
+python3 vlm_compare_networks.py --detect                              # once: the networks' boxes (detections.json)
+python3 vlm_compare_networks.py --vlm runs/qwen3.5-4b.json            # the networks against one run
+```
+
+`--report` judges earlier runs against `expected_vlm_answers.yaml` as it is now, so a corrected expected answer needs
+no new run. Set `YOLO_AUTOINSTALL=false` before anything imports ultralytics (the compare script does), or it
+installs packages into the venv.

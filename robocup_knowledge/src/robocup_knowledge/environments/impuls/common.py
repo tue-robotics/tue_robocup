@@ -46,11 +46,12 @@ objects = [
     {'category': 'container',           'name': 'plate',            'color': 'grey',            'volume': 147,      'weight': 100},
     {'category': 'drink',               'name': 'beer',             'color': 'brown',           'volume': 388,      'weight': 100},
     {'category': 'drink',               'name': 'bifrutas',         'color': 'blue',            'volume': 378,      'weight': 100},
-    {'category': 'drink',               'name': 'coke',             'color': 'red',             'volume': 376,      'weight': 335},
+    {'category': 'drink',               'name': 'coke',             'color': 'red',             'volume': 376,      'weight': 335,  'aliases': ['cola']},
     {'category': 'drink',               'name': 'fanta',            'color': 'orange',          'volume': 376,      'weight': 335},
     {'category': 'drink',               'name': 'ice_tea',          'color': 'yellow',          'volume': 376,      'weight': 335},
     {'category': 'drink',               'name': 'tea',              'color': 'green',           'volume': 877,      'weight': 100},
     {'category': 'drink',               'name': 'water',            'color': 'transparent',     'volume': 400,      'weight': 100},
+    {'category': 'snack',               'name': 'doritos',          'color': 'purple',          'volume': 2000,     'weight': 100},  # a bag of chips
     {'category': 'snack',               'name': 'cookies',          'color': 'brownish',        'volume': 442,      'weight': 100},
     {'category': 'snack',               'name': 'mentos',           'color': 'blue',            'volume': 235,      'weight': 100},
     {'category': 'snack',               'name': 'pringles',         'color': 'orange',          'volume': 1125,     'weight': 100},

@@ -131,6 +131,16 @@ _Avoid_: LLM (that is the planning job, even when one model does both), "the mod
 The process on the robot that runs a model and answers the planner and perception.
 _Avoid_: "the LLM" (for the process), backend (the client's adapter to a server or service)
 
+**Describe**:
+Asking the VLM for the attributes of one person or object in an image. Each attribute gets a value from its fixed list; other, with a few words saying what it is, when the image shows a value the list does not have; or unknown when the image does not show it.
+Example: a picture of a seated person waving -> garment = sweater, clothing colour = blue, pose = sitting, gesture = waving; a picture of pliers -> name = other ("red pliers").
+_Avoid_: caption, recognise
+
+**Check**:
+Asking the VLM whether one statement holds in an image. The answer is yes, no or unknown, with what it saw.
+Example: "the cabinet is open" -> no ("both doors are shut").
+_Avoid_: question (that is asking a person), verify
+
 **Detector**:
 The model that finds things in a camera image and names each with a detector label.
 _Avoid_: classifier, YOLO (when the role is meant, not the model)

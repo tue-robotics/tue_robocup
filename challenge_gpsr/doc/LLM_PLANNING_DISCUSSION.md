@@ -202,7 +202,7 @@ increments that are each checked before the next, and is finished before the nex
 | 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
 | 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Done in simulation (3a-3g and the closing step); the robot session follows |
 | L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). Moved before S on 2026-11-30: it has no prerequisites and unblocks P4, L2 and A1. | | Done 2026-12-02 (5e): `llama_server_ros` and `llm_client`, the planner on `for_job`, measured on the development machine, reviewed, CI passing locally. On HERO2: measure the candidates with perception running (`llm_measure.py`), which decides L2. |
-| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. Includes a simulation test of the VLM against Gazebo's ground truth (user, 2026-12-02), counting only what is visible (occlusion), with a HERO2 candidate model. And a test set of real robot images from the user (also the paper's figures), with the expected answers, run like the replan test set. | L1 | |
+| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. Includes a simulation test of the VLM against Gazebo's ground truth (user, 2026-12-02), counting only what is visible (occlusion), with a HERO2 candidate model. And a test set of real robot images from the user (also the paper's figures), with the expected answers, run like the replan test set. | L1 | Designed 2026-12-03 (5f, 37a-37p); P4a built 2026-12-03 (results in vlm-evaluation.md); P4b-d to do; P4e (the user's review of what is unreviewed) closes P4. |
 | S | Action registry: one descriptor per action (name, description, typed parameters, preconditions and effects as facts, the reasons it can give) from which the plan schema, the prompt, `compile_plan`, the describe text of a replan and the fact checks are made (4.4). First it makes today's shared frame; a schema with one shape per action replaces the frame only after a local model was measured on it with the replan set (L2). | 3 | |
 | P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
 | P2 | A classifier that matches object crops against the official pictures, behind `ed.classify` (vlm-or-llm 4.3, stage 2). | P1 | |
@@ -536,7 +536,7 @@ plan the whole command (LLM, one call; memory of the last commands as facts)
 | close | #22 (GPSR with `skip:=false`), #23, #18 (the tests as one folder), the decision on #16 (with S2 and S4 of 34q) | simulation, unit tests | Done: #18, #22, #23 fixed; #16 option A applied and measured (KNOWN_ISSUES.md); S2, S4 not run (#13, #17) |
 | robot | On HERO: #14 (grasp check calibration), #15 (the arms' records), a short session of 3a-3f | real robot | Later, when the robot is available; until then item 3 is done in simulation |
 
-## 5e. L1: the model server (designing)
+## 5e. L1: the model server (implemented)
 
 Design session started 2026-12-02. Order: L1 (serving the local model) -> P4 (the VLM tools) -> S (action registry) ->
 connect them (P4's tools offered to the planner through S). Strategy: one local multimodal model for planning and
@@ -665,6 +665,74 @@ timeout; the cloud keeps the service's default, since Claude's reasoning counts 
 the first measurements are in `vlm-or-llm.md` 6.1 and 6.2. Decided by the user: the LLM tools (smoke test, replan test
 set, measurement) stay together in action_server's `scripts/`, although the measurement also covers the VLM job; a
 tool moves only when where it lives would limit what it can do, not for naming or layering alone.
+
+## 5f. P4: the VLM tools describe and check (P4a built)
+
+Design session 2026-12-03 (grill-with-docs, with the user's photos in `~/data/vlm_eval`: a person sitting and
+standing, a table with a Coke, Doritos, a bottle, a plush toy and pliers, a cabinet open and closed, two close-ups).
+P4's tools are a perception service used by skills and fact checks; they are offered to the planner only after S
+(33l). Terms: GLOSSARY.md **Describe**, **Check**.
+
+| # | Decision |
+|---|---|
+| 37a | P4 is built around the tools: `describe` and `check` first as a library, which the real-image evaluation runs, so the paper reports the tool the robot uses. Increments: **P4a** the library, the evaluation, the comparison with the existing networks and the paper's figure (by 2026-12-05); **P4b** the robot part (crops from perception, attribute sources, garment in `find`); **P4c** the `open` fact; **P4d** the simulation test. |
+| 37b | `describe(picture, attributes)`: the caller passes the attributes it wants as a dict `{attribute: [values]}`; every requested attribute is answered with a value of its list, `other` with a few words saying what it is (a value the list lacks), or `unknown` (the picture does not show it). Gesture may also be `none` (seen, no gesture), only in describe's answer: the planner's lists do not get it, so a plan can never ask for "a person without a gesture". |
+| 37c | `check(picture, statement)`: a **statement**, not a question (a Question is what HERO asks a person), answered yes, no or unknown with what the model saw. A fact maps to a statement: `(open cabinet)` -> "the cabinet is open". |
+| 37d | One source of truth per vocabulary, never in the VLM code: people `PERSON_ATTRIBUTES` (robot_smach_states), objects the environment's object list (robocup_knowledge; `name` and `category` always asked, `colour` when the caller wants it, since commands describe things by colour). One colour list `COLOURS` in `entity_descriptions.py`, used by clothing colour and object colour, extended with green, brown, purple and pink. Adding an attribute or value is a change at its source only. Doritos (snack) and the alias `cola` for coke are added to impuls (the lab's default list; every competition has its own). |
+| 37e | Meanings: left and right are the person's own; one gesture value, the most specific (waving before a raised arm); garment is the outermost upper-body garment and clothing colour its main colour; no age or gender. |
+| 37f | Where: a module `robot_skills/vlm` (prompts, answer formats, describe, check, crops and views; no ROS calls) and a robot part `robot.vlm` that takes the camera frame, cuts the crop and calls the module through `llm_client.for_job("vlm")`. robot_skills gets the dependency on llm_client. The planner stays in action_server (it knows actions, schema and outcomes); the VLM tools are a robot capability any skill can use. `forward_llm_client_logs` moves to robot_skills, used by both, and the request log line gets tokens per second. |
+| 37g | Without a model server or with a malformed answer the part answers `unknown`, logs why and reports itself not operational; it never raises into a skill. Mockbot gets a `vlm` mock (unknown unless a test sets answers) and the `get_image` / `detect_person_3d` mocks it lacks. |
+| 37h | Any VLM is a configuration change (the model in `llm_model_server.yaml` or `LLAMA_SERVER_ROS_MODEL`, the job's profile in `llm_client.yaml`); the same prompts for every model. Claude through the `claude_code` backend, which learns to send images (the CLI's streaming JSON input); an API key stays optional. At a competition local is the default for perception (no network needed, about 0.5 s); Claude is a switch when the network is good and its answers are clearly better (latency, the seat's usage limits and the plan's terms to weigh). |
+| 37i | Crops on the robot: a person by the box of the pose keypoints of `detect_person_3d` plus a margin, from the same frame; an object by ED's image of its last measurement (`get_entity_info`, after fixing its `uuid=` / `id` bug); furniture by its map box projected into the camera image (`image_geometry`, tf), and when that fails (mostly out of view, behind the camera, no tf or camera info, a wrong map shape) the whole frame after looking at it, the statement naming the furniture. |
+| 37j | The view is a parameter of every call: `crop` (the box with a small margin), `context` (the box about twice as large) or `marked` (the whole frame with the subject's box drawn); scene questions use the whole frame without a subject (they can name what the detector missed, without a location). The evaluation measures every view; each use gets its default from the numbers. Research: crops help small subjects, causally ([MLLMs know where to look, ICLR 2025](https://arxiv.org/abs/2502.17422); [Vision-OPD](https://www.alphaxiv.org/abs/2605.18740)); crops lose the context relative attributes need ([Visual Funnel, CVPR 2026](https://arxiv.org/abs/2512.10362); [2505.13233](https://arxiv.org/abs/2505.13233)); a robot needs the answer bound to one entity, which industry does with points and boxes on the whole frame ([Gemini Robotics-ER](https://ai.google.dev/gemini-api/docs/robotics-spatial)). |
+| 37k | `describe` answers every person attribute (gesture, pose, colour, garment), general-purpose even where it is not used yet. Who answers an attribute when HERO matches a person is a **source** per attribute: `people_recognition`, `vlm` or `both` (they must agree; a disagreement is unknown), set per robot in its `skills.yaml`, first values from the evaluation. Each source is a class behind one abstract interface, so either can be removed later without touching the matching. First user: garment (unchecked today) in `find`. |
+| 37l | The `open` fact gets its check in the fact checker (P4c), tested with the mock and in simulation; an action declares it only once S lets ask-for-help or an open action carry it. The receptionist's guest description comes later, as challenge work. |
+| 37m | The evaluation: photos stay out of git (the person's consent is for the paper); `expected_vlm_answers.yaml` next to them, only for scoring these photos (subjects' boxes, accepted values, statements with expected answers, yes and no balanced). Photos scaled to the robot's resolution (long side 640) before anything else, one full-size run as reference; crops cut with the robot's own functions; two reports: robot-realistic (boxes from the robot's YOLO and pose network: what HERO would see and miss today) and the VLM alone (boxes from the expected answers). Scores: per attribute accuracy, balanced accuracy for check, `unknown` reported apart as declined; latency and tokens per request with `llm_measure.py`'s functions, for us only. Models: Qwen3.5 4B and 9B, Qwen3-VL 4B, Gemma 4 E4B, the 0.8B stand-in, Claude as reference; accuracy from this machine, latency from HERO2. A kept manual tool in action_server's `scripts/` (needs a model and the photos, not CI). |
+| 37n | The comparison with the existing networks on the photos (colour extractor on the robot's shirt region, yolo26m through the detector label map, people_recognition's 3D tag rules applied to 2D keypoints as an approximation, no garment baseline): a benchmark in action_server's `scripts/` with the networks imported inside the script only (action_server does not depend on torch). The lasting comparison runs on the robot and in simulation: people_recognition and the VLM asked about the same frame. |
+| 37o | Tests: CI tests of the module with a fake model, complete over every attribute, answer kind, view and failure path; the full suites of every package touched (regression); the simulation (P4d) on objects, furniture and the `human` model, scored against Gazebo's truth counting only what is visible. Every increment ends with an explicit check of the architecture (dependencies, one interface per swappable part, removable later, scalable to new attributes, models and robots) and of names and docstrings. |
+| 37p | The paper (TDP 2027): the drawn "VLM" box becomes a strip of three real crops (person, an unknown object from the table, the cabinet) with the model's short answers and one line of accuracy per model; no latencies in the paper. |
+
+### P4a as built (2026-12-03)
+
+- **Library:** `robot_skills.vlm`. `describe` and `check` take the model as a `job`. The module has the answers
+  (`answers.py`: JSON schemas, lenient reading), the views (`views.py`: crop, context, marked, whole; small pictures
+  enlarged to a 448 px long side, never shrunk) and the prompts (`prompts.py`: fixed instructions, so they stay
+  cached).
+- **Vocabularies** (37d) come from `entity_descriptions.py`:
+  - `person_attributes_to_describe()` (with `none` for gesture);
+  - `object_attributes_to_describe(knowledge, color)`;
+  - `COLOURS`;
+  - the meanings.
+- **llm_client:** the `claude_code` backend sends images through the CLI's streaming JSON input, and the `vlm` job
+  has `cloud: claude_code`.
+- **llama_server_ros:** new `cache_ram` setting (default 1024 MiB). The server's default RAM prompt cache (8 GB)
+  had the server killed for running out of memory on the 16 GB development laptop.
+- **Tools** in action_server's `scripts/`:
+  - `vlm_photo_test.py` (37m), with `--report` judging stored runs against the current expected answers;
+  - `vlm_compare_networks.py` (37n);
+  - `llm_measure.py`, now measuring `check` and `describe` through the module.
+- **Results:** [vlm-evaluation.md](vlm-evaluation.md). In short:
+  - Qwen3.5-4B stays the model;
+  - describe works best on the crop;
+  - the detector, not the VLM, is the bottleneck;
+  - the Qwen models confuse the person's left and right;
+  - the full-size reference run (Claude) gains 3 points on describe over the robot's resolution.
+- **Changes to the design:**
+  - 37j: describe defaults to crop (measured best); check keeps context.
+  - 37p: the strip shows Claude's answers, decided by the user on 2026-12-03 because the paper shows only the
+    pictures. The caption names the model. The 4B answers differently on two panels: it calls the waving person
+    raising_right_arm and declines the pliers. No accuracy line in the figure.
+- **Reviewed by the user 2026-12-03:** the changes in llm_client, llama_server_ros, hero_bringup and action_server.
+  **P4e** is added as P4's last step: the user reviews what is not yet reviewed, before P4 is closed. That is so far
+  every P4 change in tue_robocup:
+  - `robot_skills/vlm` and its tests;
+  - `entity_descriptions.py` and its tests;
+  - impuls;
+  - the docs;
+  - plus what P4b-P4d add.
+- **Still open from P4a:**
+  - latency on HERO2 with perception running (robot session);
+  - the two TODOs in the expected answers (the device, the lock).
 
 ## 6. Object lists
 

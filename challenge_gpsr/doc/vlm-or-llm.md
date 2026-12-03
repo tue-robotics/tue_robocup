@@ -56,6 +56,10 @@ Questions:
      "unknown";
    - in (f): the VLM is a second signal for a step's outcome, never the only judge. The best VLM failure detector
      reaches 0.77 balanced accuracy and leans towards "success" [10].
+7. **Measured on our photos (2026-12-03, [vlm-evaluation.md](vlm-evaluation.md)).**
+   - Qwen3.5-4B, on our own boxes: describe 0.83 (crop), check 0.95 balanced. Claude Sonnet: 0.97 and 0.99.
+   - Every VLM beat today's networks on object type, category and colour, and gave the garment.
+   - With the robot's YOLO boxes, describe falls to 0.39: the detector is the bottleneck (P2, P3 first).
 
 ## 1. LLM and VLM: what differs for HERO
 
@@ -235,13 +239,13 @@ Notes:
 |---|---|---|
 | Name, category | Stages 1 and 2; VLM as fallback | A VLM alone (product names [14]) |
 | Similar Objects | Stage 2 at the category level (nearest category, looser threshold), then the VLM | Instance matching alone |
-| Colour | VLM on the crop, or `image_recognition_color_extractor` | |
+| Colour | VLM on the crop (objects: 0.95-1.00 measured vs 0.10 for the colour extractor, [vlm-evaluation.md](vlm-evaluation.md)); people's clothing: either (both 4 of 4) | |
 | Relative size (smallest, largest) | ED entity geometry | A VLM. VSI-Bench object counting: humans 94.3, GPT-4o 46.2 [12] |
 | Relative position (left of, rightmost) | ED poses and the robot's viewing direction | A VLM. What'sUp: humans 99% vs 56% for BLIP [13] |
 | Relative weight; fragile, container, pourable, needs two hands | New properties in the object list, or LLM commonsense on the object's name | Vision |
 | Trash (Pick and Place) | The announced trash category in the object list | Vision |
 | Garment, guest description | VLM | |
-| Gesture, pose | people_recognition (as now) | |
+| Gesture, pose | people_recognition (as now); the VLM as a second source. Measured on 4 photos: VLMs 4 of 4 on pose, networks 2 of 4; left / right is the Qwen models' weak point ([vlm-evaluation.md](vlm-evaluation.md)) | A VLM alone for left / right |
 | Dishwasher door or rack open, container open | A closed VLM question, plus geometry where ED can measure it | |
 | Shelf groups ("by category or likeliness") | Stages 1 and 2 on the shelf objects give the categories; the LLM picks the group for a new object; the VLM helps when the shelf objects are unknown | |
 
@@ -432,6 +436,16 @@ Generation dominates: a plan is 300 to 500 tokens, so shorter plans save more th
 repeats itself is cut off at `max_tokens` (1024 for HERO's local server), which this stand-in did in 4 of 20 planner
 requests. (Measured 2026-12-02, 10 rounds, after the end-of-L1 review fixed the tool: before, its planner rows had
 sent the VLM's question.)
+
+### 6.3 The VLM on our photos (P4a, 2026-12-03)
+
+[vlm-evaluation.md](vlm-evaluation.md) has the results per model, view and attribute, against today's networks, and
+what they mean for decisions. In short:
+- Qwen3.5-4B stays HERO's choice: describe 0.83, check 0.95.
+- The 9B is better at describe (0.88) but twice as slow.
+- Qwen3-VL-4B is best on whole-photo checks.
+- The 0.8B is too weak for describe.
+- Gemma 4 E4B writes past the timeout.
 
 ## 7. Order of work
 

@@ -1,8 +1,9 @@
 import unittest
 from types import SimpleNamespace
 
-from robot_smach_states.util.entity_descriptions import PERSON_ATTRIBUTES, description_satisfies, \
-    entity_matches, person_matches
+from robot_smach_states.util.entity_descriptions import COLOURS, NO_GESTURE, PERSON_ATTRIBUTES, \
+    OBJECT_ATTRIBUTE_MEANINGS, PERSON_ATTRIBUTE_MEANINGS, description_satisfies, entity_matches, \
+    object_attributes_to_describe, person_attributes_to_describe, person_matches
 
 KNOWLEDGE = SimpleNamespace(get_object_category={"coke": "drink", "water": "drink", "apple": "food"}.get)
 
@@ -119,3 +120,45 @@ class TestPersonMatches(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPersonAttributesToDescribe(unittest.TestCase):
+    def test_every_attribute_has_a_meaning(self):
+        self.assertEqual(set(PERSON_ATTRIBUTES), set(PERSON_ATTRIBUTE_MEANINGS))
+        for name, meaning in PERSON_ATTRIBUTE_MEANINGS.items():
+            self.assertTrue(meaning.strip(), name)
+
+    def test_clothes_use_the_one_colour_list(self):
+        self.assertEqual(COLOURS, PERSON_ATTRIBUTES["clothing_color"])
+        self.assertLessEqual({"black", "blue", "gray", "orange", "red", "white", "yellow"}, set(COLOURS))  # rulebook
+        self.assertEqual(len(COLOURS), len(set(COLOURS)))
+
+    def test_describing_adds_no_gesture_without_changing_the_descriptions_lists(self):
+        to_describe = person_attributes_to_describe()
+        self.assertEqual(PERSON_ATTRIBUTES["gesture"] + (NO_GESTURE,), to_describe["gesture"])
+        self.assertNotIn(NO_GESTURE, PERSON_ATTRIBUTES["gesture"])
+        for name in ("pose", "clothing_color", "garment"):
+            self.assertEqual(PERSON_ATTRIBUTES[name], to_describe[name])
+
+
+class TestObjectAttributesToDescribe(unittest.TestCase):
+    OBJECTS = SimpleNamespace(object_names=["water", "coke", "apple"], object_categories=["food", "drink"])
+
+    def test_type_and_category_from_the_object_list_sorted(self):
+        self.assertEqual({"type": ("apple", "coke", "water"), "category": ("drink", "food")},
+                         object_attributes_to_describe(self.OBJECTS))
+
+    def test_color_when_asked_from_the_one_colour_list(self):
+        self.assertEqual(COLOURS, object_attributes_to_describe(self.OBJECTS, color=True)["color"])
+
+    def test_every_attribute_has_a_meaning(self):
+        self.assertEqual(set(object_attributes_to_describe(self.OBJECTS, color=True)), set(OBJECT_ATTRIBUTE_MEANINGS))
+
+    def test_with_a_real_environment(self):
+        import os
+        from unittest import mock
+        from robocup_knowledge import load_knowledge
+        with mock.patch.dict(os.environ, {"ROBOT_ENV": "impuls"}):
+            attributes = object_attributes_to_describe(load_knowledge("common"))
+        self.assertIn("coke", attributes["type"])
+        self.assertIn("snack", attributes["category"])
