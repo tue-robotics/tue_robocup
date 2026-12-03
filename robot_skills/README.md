@@ -41,3 +41,16 @@ answer.answer, answer.seen  # ("no", "Both doors of the cabinet are closed.")
 ```
 
 How well each model answers is measured on photos with `action_server/scripts/vlm_photo_test.py`.
+
+On the robot, `robot.vlm` (`vlm_part.Vlm`) finds the picture and asks:
+
+- `robot.vlm.describe(entity, attributes, meanings)`: from ED's image of the entity's last measurement (people included:
+  ED's people plugin keeps the box of each person's keypoints).
+- `robot.vlm.check(statement, entity=None)`: in the current camera image, with the entity's shape projected into it
+  (shown with its surroundings), or the whole image when it has no entity or its box cannot be shown.
+
+It never raises into a skill: when it cannot ask (no picture, no camera image, no model server) or read the answer,
+every answer is `unknown` and `failure` says why. Mockbot's `robot.vlm` answers `unknown` unless a test sets
+`robot.vlm.descriptions[uuid] = {"garment": "jacket"}` or `robot.vlm.checks["the door is open"] = "yes"`. Which person
+attributes the VLM judges is the robot's configuration (`skills.yaml`, `person_attribute_sources`, see
+`robot_smach_states.util.attribute_sources`).

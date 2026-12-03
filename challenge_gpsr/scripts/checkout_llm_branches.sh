@@ -28,6 +28,7 @@ REPOS=(
     yolo_onnx_ros         # configurable confidence threshold
     robot_launch_files    # writes the detector label map before ED is configured
     people_recognition    # person posture and pointing direction; fixed people in the simulation
+    ed_people_recognition # each person keeps their image (keypoint box) for the VLM
 )
 
 CHECK_ONLY=false

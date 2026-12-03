@@ -6,7 +6,7 @@ import rospy
 
 # TU/e Robotics
 from robot_skills import api, base, ebutton, head, ears, lights, perception, picovoice, robot, speech, \
-    topological_planner, torso, world_model_ed
+    topological_planner, torso, vlm_part, world_model_ed
 from robot_skills.arm import arms, force_sensor, gripper, handover_detector, gripper_position_detector
 from robot_skills.simulation import is_sim_mode, SimEButton, SimPicoVoice
 
@@ -73,6 +73,7 @@ class Hero(robot.Robot):
 
         # Reasoning/world modeling
         self.add_body_part('ed', world_model_ed.ED(self.robot_name, self.tf_buffer))
+        self.add_body_part('vlm', vlm_part.Vlm(self.robot_name, self.tf_buffer, self.perception, self.ed))
 
         # Action planning
         # self.add_body_part(

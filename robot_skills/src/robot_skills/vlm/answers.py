@@ -33,13 +33,26 @@ AttributeAnswer = namedtuple("AttributeAnswer", ["value", "words"])
 class Description(object):
     """The answers of describe: one AttributeAnswer per attribute asked for, and the model's Completion"""
 
-    def __init__(self, answers, completion=None):
+    def __init__(self, answers, completion=None, failure=None):
         """
         :param answers: dict attribute -> AttributeAnswer
         :param completion: llm_client Completion of the request (latency, tokens); None when there was none
+        :param failure: why the model could not be asked or answered (no picture, no model server); None when it
+            answered, also when it answered UNKNOWN
         """
         self.answers = answers
         self.completion = completion
+        self.failure = failure
+
+    @classmethod
+    def unknown(cls, attributes, failure):
+        """
+        A description that knows nothing, because the model could not be asked or answered.
+
+        >>> Description.unknown({"garment": ["jacket", "shirt"]}, "no picture of person-1")
+        Description(garment=unknown; failed: no picture of person-1)
+        """
+        return cls({name: AttributeAnswer(UNKNOWN, "") for name in attributes}, failure=failure)
 
     def value(self, attribute):
         """
@@ -50,29 +63,44 @@ class Description(object):
         return self.answers[attribute].value
 
     def __repr__(self):
-        return "Description({})".format(
+        return "Description({}{})".format(
             ", ".join(
                 "{}={}".format(name, a.value if a.value != OTHER else "other ({})".format(a.words))
                 for name, a in self.answers.items()
-            )
+            ),
+            "; failed: {}".format(self.failure) if self.failure else "",
         )
 
 
 class CheckResult(object):
     """The answer of check: YES, NO or UNKNOWN, what the model saw, and the model's Completion"""
 
-    def __init__(self, answer, seen="", completion=None):
+    def __init__(self, answer, seen="", completion=None, failure=None):
         """
         :param answer: YES, NO or UNKNOWN
         :param seen: what the model saw that decided it, in a sentence
         :param completion: llm_client Completion of the request; None when there was none
+        :param failure: why the model could not be asked or answered; None when it answered, also UNKNOWN
         """
         self.answer = answer
         self.seen = seen
         self.completion = completion
+        self.failure = failure
+
+    @classmethod
+    def unknown(cls, failure):
+        """
+        A check that knows nothing, because the model could not be asked or answered.
+
+        >>> CheckResult.unknown("no camera image")
+        CheckResult(unknown, ''; failed: no camera image)
+        """
+        return cls(UNKNOWN, failure=failure)
 
     def __repr__(self):
-        return "CheckResult({}, {!r})".format(self.answer, self.seen)
+        return "CheckResult({}, {!r}{})".format(
+            self.answer, self.seen, "; failed: {}".format(self.failure) if self.failure else ""
+        )
 
 
 def description_schema(attributes):

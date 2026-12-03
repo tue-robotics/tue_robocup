@@ -17,7 +17,9 @@ from pykdl_ros import VectorStamped
 from robot_smach_states.designator_iterator import IterateDesignator
 from robot_smach_states.navigation.navigate_to_symbolic import NavigateToRoom
 from robot_smach_states.navigation.navigate_to_waypoint import NavigateToWaypoint
-from robot_smach_states.util.entity_descriptions import person_matches
+from robot_smach_states.util.attribute_sources import PeopleRecognitionSource, judge_attributes, \
+    person_attribute_sources
+from robot_smach_states.util.entity_descriptions import PERSON_ATTRIBUTES
 from robot_smach_states.world_model.world_model import UpdateDestEntityPoseWithSrcEntity
 
 
@@ -63,18 +65,20 @@ def check_person_property(person, prop_name, prop_value, strict=True, reverse=Fa
 
 
 # WARN: vibe coded. Covered by test/human_interaction/test_find_people_filter.py.
-def filter_people(people, properties=None, strict=True, reverse=False, attributes=None):
+def filter_people(people, properties=None, strict=True, reverse=False, attributes=None, attribute_sources=None):
     """
     The people that have the properties and fit the attributes, as FindPeople selects them.
 
     Example: filter_people(people, properties={'tags': ['LWaving', 'RWaving']}, strict=False) keeps the people waving
     with either arm (challenge restaurant); with reverse=True, the people who do not (challenge stickler_for_rules:
     the people not holding a drink). attributes={'gesture': 'waving', 'pose': 'sitting'} keeps the people that fit
-    them (see robot_smach_states.util.entity_descriptions.person_matches).
+    them, each attribute judged by its source (robot_smach_states.util.attribute_sources). Every person is judged:
+    the VLM is asked about everyone (37r), which takes a few seconds per person with a local model.
 
     :param people: person entities
     :param properties: dict property -> value(s) of the person_properties, see check_person_property
     :param attributes: dict attribute -> value of a description, see PERSON_ATTRIBUTES
+    :param attribute_sources: dict attribute -> AttributeSource; default the people pipeline for every attribute
     :return: the remaining people
     """
     if properties:
@@ -86,9 +90,35 @@ def filter_people(people, properties=None, strict=True, reverse=False, attribute
                 people = found_people_temp
             rospy.loginfo("{} people remaining after {}={} check".format(len(people), k, v))
     if attributes:
-        people = [p for p in people if person_matches(p.person_properties, attributes)[0]]
+        people = [person for person, judgement in judge_people(people, attributes, attribute_sources) if judgement.fits]
         rospy.loginfo("{} people remaining after the attributes {}".format(len(people), attributes))
     return people
+
+
+def judge_people(people, attributes, attribute_sources=None):
+    """
+    Every person judged against the attributes of a description, each attribute by its source; every person is asked
+    about (37r).
+
+    Example: judge_people([anna, bob], {"garment": "jacket"}, {"garment": vlm_source}) ->
+        [(anna, Judgement(fits=True, unchecked=[])), (bob, Judgement(fits=False, unchecked=[]))]
+
+    :param people: person entities
+    :param attributes: dict attribute -> value of a description, see PERSON_ATTRIBUTES
+    :param attribute_sources: dict attribute -> AttributeSource; default the people pipeline for every attribute
+    :return: list of (person, attribute_sources.Judgement), in the order of people
+    """
+    if attribute_sources is None:
+        people_recognition = PeopleRecognitionSource()
+        attribute_sources = {name: people_recognition for name in PERSON_ATTRIBUTES}
+    judged = []
+    for person in people:
+        judgement = judge_attributes(person, attributes, attribute_sources)
+        rospy.loginfo("{} {} the attributes {}{}".format(
+            person.uuid, "fits" if judgement.fits else "does not fit", attributes,
+            " (unchecked: {})".format(", ".join(judgement.unchecked)) if judgement.unchecked else ""))  # fmt: skip
+        judged.append((person, judgement))
+    return judged
 
 
 class FindPeople(smach.State):
@@ -112,7 +142,8 @@ class FindPeople(smach.State):
     def __init__(self, robot, properties=None, query_entity_designator=None,
                  found_people_designator=None, look_distance=10.0, speak=False,
                  strict=True, reverse=False, nearest=False, attempts=1, search_timeout=60,
-                 look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None):
+                 look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None, attribute_sources=None,
+                 unchecked_attributes_designator=None):
         """
         Initialization method
 
@@ -151,10 +182,23 @@ class FindPeople(smach.State):
             robot search
         :param look_steps: (int) (default: 8) How many steps does it take in that range
         :param attributes: (dict) (default: None) attributes of a description the people must fit, e.g.
-            {'gesture': 'waving'} (see robot_smach_states.util.entity_descriptions.person_matches)
+            {'gesture': 'waving'}
+        :param attribute_sources: (dict) (default: None) attribute -> AttributeSource that judges it; None for the
+            robot's configured sources (robot_smach_states.util.attribute_sources.person_attribute_sources)
+        :param unchecked_attributes_designator: (default: None) writeable designator of a dict, to which the search
+            writes, per found person, the attributes that could not be checked: {person uuid: [attribute, ...]}, so
+            that the caller can say so
+        :raises ValueError: when the robot's configuration names an unknown source or attribute
         """
         smach.State.__init__(self, outcomes=['found', 'failed'])
         self._attributes = attributes
+        if attributes and attribute_sources is None:
+            attribute_sources = person_attribute_sources(robot)
+        self._attribute_sources = attribute_sources
+        if unchecked_attributes_designator:
+            ds.is_writeable(unchecked_attributes_designator)
+            ds.check_type(unchecked_attributes_designator, dict)
+        self._unchecked_attributes_designator = unchecked_attributes_designator
 
         self._robot = robot
 
@@ -249,8 +293,14 @@ class FindPeople(smach.State):
 
             rospy.loginfo("{} people remaining after distance < {}-check".format(len(found_people), self._look_distance))
 
-            found_people = filter_people(found_people, self._properties, self._strict, self._reverse,
-                                         self._attributes)
+            found_people = filter_people(found_people, self._properties, self._strict, self._reverse)
+            unchecked = {}
+            if self._attributes:
+                judged = judge_people(found_people, self._attributes, self._attribute_sources)
+                found_people = [person for person, judgement in judged if judgement.fits]
+                unchecked = {person.uuid: judgement.unchecked for person, judgement in judged}
+                rospy.loginfo("{} people remaining after the attributes {}".format(len(found_people),
+                                                                                  self._attributes))  # fmt: skip
 
             result_people = []
 
@@ -285,6 +335,8 @@ class FindPeople(smach.State):
 
                 if self._found_people_designator:
                     self._found_people_designator.write(result_people)
+                if self._unchecked_attributes_designator:
+                    self._unchecked_attributes_designator.write({p.uuid: unchecked.get(p.uuid, []) for p in result_people})
 
                 return 'found'
             else:
@@ -318,7 +370,8 @@ class FindFirstPerson(smach.StateMachine):
                  search_timeout=60,
                  look_range=(-np.pi/2, np.pi/2),
                  look_steps=8,
-                 attributes=None):
+                 attributes=None,
+                 unchecked_attributes_designator=None):
         """
         Initialization method
 
@@ -354,7 +407,8 @@ class FindFirstPerson(smach.StateMachine):
             robot search
         :param look_steps: (int) (default: 8) How many steps does it take in that range
         :param attributes: (dict) (default: None) attributes of a description the person must fit, e.g.
-            {'gesture': 'waving'}
+            {'gesture': 'waving'}, each judged by the robot's source for it (robot_smach_states.util.attribute_sources)
+        :param unchecked_attributes_designator: (default: None) see FindPeople
         """
         super(FindFirstPerson, self).__init__(outcomes=["found", "failed"])
         ds.is_writeable(found_person_designator)
@@ -378,7 +432,8 @@ class FindFirstPerson(smach.StateMachine):
                          search_timeout=search_timeout,
                          look_range=look_range,
                          look_steps=look_steps,
-                         attributes=attributes),
+                         attributes=attributes,
+                         unchecked_attributes_designator=unchecked_attributes_designator),
                      transitions={
                          'found': 'GET_FIRST_ITERATE',
                          'failed': 'failed'

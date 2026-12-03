@@ -24,7 +24,7 @@ from ed.entity import from_entity_info
 from hmi import HMIResult
 from hmi.common import parse_sentence, random_sentence
 from pykdl_ros import FrameStamped, VectorStamped
-from robot_skills import robot
+from robot_skills import robot, vlm
 from robot_skills.classification_result import ClassificationResult
 
 
@@ -251,8 +251,41 @@ class Perception(MockedRobotPart):
         self.detect_face = AlteredMagicMock()
         self.get_best_face_recognition = AlteredMagicMock()
         self.get_rgb_depth_caminfo = AlteredMagicMock()
+        self.get_image = AlteredMagicMock()
+        #: As skills.yaml's person_attribute_sources; empty: the defaults (a test sets e.g. {"garment": "vlm"})
+        self.person_attribute_sources = {}
+        self.detect_person_3d = AlteredMagicMock()
         self.project_roi = lambda *args, **kwargs: VectorStamped(random_kdl_vector(), rospy.Time(), "map")
         self.locate_handle_client = AlteredMagicMock()
+
+
+class Vlm(MockedRobotPart):
+    """
+    robot.vlm without a model: every answer is UNKNOWN (with a failure), unless a test sets it.
+
+    Example: robot.vlm.descriptions["person-1"] = {"garment": "jacket"}; robot.vlm.checks["the door is open"] = "yes"
+    """
+
+    def __init__(self, robot_name, tf_buffer, *args, **kwargs):
+        super(Vlm, self).__init__(robot_name, tf_buffer)
+        #: entity uuid -> {attribute: value} that describe answers
+        self.descriptions = {}
+        #: statement -> YES or NO that check answers
+        self.checks = {}
+        self.describe = mock.MagicMock(side_effect=self._describe)
+        self.check = mock.MagicMock(side_effect=self._check)
+
+    def _describe(self, entity, attributes, *args, **kwargs):
+        set_values = self.descriptions.get(entity.uuid)
+        if set_values is None:
+            return vlm.Description.unknown(attributes, "mockbot: no description set for {}".format(entity.uuid))
+        return vlm.Description({name: vlm.AttributeAnswer(set_values.get(name, vlm.UNKNOWN), "")
+                                for name in attributes})  # fmt: skip
+
+    def _check(self, statement, *args, **kwargs):
+        if statement not in self.checks:
+            return vlm.CheckResult.unknown("mockbot: no answer set for '{}'".format(statement))
+        return vlm.CheckResult(self.checks[statement], "set by the test")
 
 
 class Lights(MockedRobotPart):
@@ -439,6 +472,7 @@ class Mockbot(robot.Robot):
         # Reasoning/world modeling
         self.add_body_part('ed', ED(self.robot_name, self.tf_buffer))
         self.add_body_part('perception', Perception(self.robot_name, self.tf_buffer))
+        self.add_body_part('vlm', Vlm(self.robot_name, self.tf_buffer))
 
         # Miscellaneous
         self.pub_target = AlteredMagicMock()

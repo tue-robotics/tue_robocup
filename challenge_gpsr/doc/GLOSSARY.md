@@ -141,6 +141,11 @@ Asking the VLM whether one statement holds in an image. The answer is yes, no or
 Example: "the cabinet is open" -> no ("both doors are shut").
 _Avoid_: question (that is asking a person), verify
 
+**Attribute source**:
+Who judges whether a seen person or object has an attribute value of a description: the people pipeline, the VLM, or both (they must agree). Each robot names a source per attribute. A source that cannot tell leaves the attribute unchecked: the person still fits, and the robot can say what it could not check.
+Example: HERO judges the garment with the VLM; with only the people pipeline the garment is unchecked.
+_Avoid_: backend, checker
+
 **Detector**:
 The model that finds things in a camera image and names each with a detector label.
 _Avoid_: classifier, YOLO (when the role is meant, not the model)

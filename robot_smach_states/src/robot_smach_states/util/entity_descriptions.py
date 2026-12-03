@@ -10,7 +10,9 @@ There are three rules, so that every action decides "does this fit" the same way
 - description_satisfies: while the task is set up, before anything is seen, does the object that an earlier step
   will hold fit what a later step asks for? Used by pick-up, hand-over and place to decide whether they still need
   to fetch the object.
-- person_matches: does a seen person fit the attributes of a description ("the waving person")? Used by FindPeople.
+- person_matches: does a seen person fit the attributes of a description ("the waving person"), as far as the people
+  pipeline can tell (people_recognition_verdict)? FindPeople asks each attribute's configured source instead
+  (robot_smach_states.util.attribute_sources), of which the people pipeline is one.
 
 Example, "find a drink on the dinner table and give it to me", with the object list saying coke is a drink:
 
@@ -207,9 +209,6 @@ def person_attributes_to_describe():
     return attributes
 
 
-#: Attributes that perception cannot see yet: they are accepted, but not checked
-UNCHECKABLE_PERSON_ATTRIBUTES = ("garment",)
-
 # Tags of people_recognition per gesture or pose. One camera image cannot tell waving from a raised arm, so waving is
 # either arm raised. L and R are the person's own arms; PointingLeft/PointingRight are directions as the person sees it.
 _GESTURE_TAGS = {"waving": {"lwaving", "rwaving"}, "raising_left_arm": {"lwaving"},
@@ -223,15 +222,47 @@ def _lower_set(values):
     return {str(v).lower() for v in (values or [])}
 
 
-# WARN: vibe coded. Written with an AI assistant (feature/llm) and not yet reviewed by someone who knows the people
-# detection code; covered by test/util/test_entity_descriptions.py. Review before relying on it.
+def people_recognition_verdict(person_properties, name, value):
+    """
+    Whether a person fits one attribute value, as far as the people pipeline (people_recognition) can tell: True,
+    False, or None when it cannot tell (a garment, which it does not see; a pose when no posture was measured). The
+    people_recognition attribute source (robot_smach_states.util.attribute_sources) is this function.
+
+    >>> from types import SimpleNamespace
+    >>> waving = SimpleNamespace(tags=['RWaving'], posture='sitting', shirt_colors=['grey', 'blue'])
+    >>> [people_recognition_verdict(waving, *a) for a in [('gesture', 'waving'), ('gesture', 'raising_left_arm'),
+    ...                                                    ('clothing_color', 'gray'), ('garment', 'jacket')]]
+    [True, False, True, None]
+
+    :param person_properties: the person_properties of a person entity (ed_python PersonProperties: tags, posture,
+        shirt_colors); None when perception gave none (then nothing it could check fits)
+    :param name: the attribute, see PERSON_ATTRIBUTES
+    :param value: the wanted value
+    :return: True, False or None
+    """
+    value = str(value).lower()
+    if name not in ("gesture", "pose", "clothing_color"):
+        return None
+    if person_properties is None:  # perception told nothing about them: do not take them for "the waving one"
+        return False
+    tags = _lower_set(getattr(person_properties, "tags", None))
+    if name == "gesture":
+        return bool(tags & _GESTURE_TAGS.get(value, set()))
+    if name == "pose":
+        posture = str(getattr(person_properties, "posture", "") or "").lower()
+        if posture:
+            return posture == value
+        if value in _POSE_TAGS:
+            return bool(tags & _POSE_TAGS[value])
+        return None  # 'standing' needs a measured posture
+    return bool(_lower_set(getattr(person_properties, "shirt_colors", None)) & _COLOR_NAMES.get(value, {value}))
+
+
 def person_matches(person_properties, attributes):
     """
-    Whether a person fits the attributes of a description, as far as perception can tell.
-
-    An attribute perception cannot see (a garment, or a pose when no posture was measured) is not checked: the person
-    may fit, and the attribute is returned as unchecked, so that HERO can say what it could not check. A person of whom
-    perception told nothing does not fit an attribute that could be checked.
+    Whether a person fits the attributes of a description, as far as the people pipeline can tell
+    (people_recognition_verdict per attribute). An attribute it cannot tell is returned as unchecked and does not
+    reject the person; an attribute that is not a person attribute is unchecked too.
 
     >>> from types import SimpleNamespace
     >>> waving = SimpleNamespace(tags=['RWaving'], posture='sitting', shirt_colors=['grey', 'blue'])
@@ -242,37 +273,18 @@ def person_matches(person_properties, attributes):
     >>> person_matches(waving, {'pose': 'sitting', 'garment': 'jacket'})
     (True, ['garment'])
 
-    :param person_properties: the person_properties of a person entity (ed_python PersonProperties: tags, posture,
-        shirt_colors); None when perception gave none
+    :param person_properties: see people_recognition_verdict
     :param attributes: dict attribute -> value, see PERSON_ATTRIBUTES; None values are ignored
-    :return: (fits, unchecked): fits is False as soon as a checked attribute does not fit; unchecked lists the
-        attributes that could not be checked
+    :return: (fits, unchecked): fits is False as soon as an attribute does not fit; unchecked lists the attributes
+        that could not be checked
     """
     unchecked = []
     for name, value in (attributes or {}).items():
         if value is None:
             continue
-        value = str(value).lower()
-        if name in UNCHECKABLE_PERSON_ATTRIBUTES or name not in PERSON_ATTRIBUTES:
+        verdict = people_recognition_verdict(person_properties, name, value) if name in PERSON_ATTRIBUTES else None
+        if verdict is None:
             unchecked.append(name)
-            continue
-        if person_properties is None:  # perception told nothing about them: do not take them for "the waving one"
-            return False, unchecked
-        tags = _lower_set(getattr(person_properties, "tags", None))
-        if name == "gesture":
-            fits = bool(tags & _GESTURE_TAGS.get(value, set()))
-        elif name == "pose":
-            posture = str(getattr(person_properties, "posture", "") or "").lower()
-            if posture:
-                fits = posture == value
-            elif value in _POSE_TAGS:
-                fits = bool(tags & _POSE_TAGS[value])
-            else:  # 'standing' needs a measured posture
-                unchecked.append(name)
-                continue
-        else:  # clothing_color
-            fits = bool(_lower_set(getattr(person_properties, "shirt_colors", None)) &
-                        _COLOR_NAMES.get(value, {value}))
-        if not fits:
+        elif not verdict:
             return False, unchecked
     return True, unchecked

@@ -387,3 +387,20 @@ Ways out: merge the ROS package into bert_ner's master (the owners' decision), o
 bert_ner (CI tries that branch first), or import the NER parser only when it is used, as the engine already does for
 the llm planner, so the engine runs without it (NER is to be removed once the local LLM and VLM are validated, 36f).
 
+## 27. Asking the VLM about every person makes a search slow
+
+Decided 2026-12-03 (LLM_PLANNING_DISCUSSION.md 37r) as the first version: FindPeople describes every person it sees,
+with every attribute whose source is the VLM, before it filters. With the local Qwen3.5-4B that is about 5-10 s per
+person (development laptop; HERO2 to be measured), per look, so a room with several people takes long. It is on
+purpose: the people pipeline's answers are the weak part (vlm-evaluation.md) and are not used to choose whom to ask.
+Ways to make it faster, to measure first: ask only people nearer than the search's distance first and stop at the first
+who fits when the nearest is wanted; keep one description per person across the looks of one search; describe the
+people of one image in one request (the marked view).
+
+## 28. In simulation people have no image for the VLM
+
+ED keeps each person's image from the box of their pose keypoints (37q). The dummy people node of the simulation
+(`people_recognition_3d`'s `dummy_people_recognition_3d_node.py`) gives no keypoints, so in simulation a person has no
+image and robot.vlm describes them as unknown ("ED has no picture"). For the sim test (P4d) the dummy node is to give
+each person a box projected from their position.
+
