@@ -202,7 +202,7 @@ increments that are each checked before the next, and is finished before the nex
 | 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
 | 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Done in simulation (3a-3g and the closing step); the robot session follows |
 | L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). Moved before S on 2026-11-30: it has no prerequisites and unblocks P4, L2 and A1. | | Done 2026-12-02 (5e): `llama_server_ros` and `llm_client`, the planner on `for_job`, measured on the development machine, reviewed, CI passing locally. On HERO2: measure the candidates with perception running (`llm_measure.py`), which decides L2. |
-| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. Includes a simulation test of the VLM against Gazebo's ground truth (user, 2026-12-02), counting only what is visible (occlusion), with a HERO2 candidate model. And a test set of real robot images from the user (also the paper's figures), with the expected answers, run like the replan test set. | L1 | Designed 2026-12-03 (5f, 37a-37p); P4a built 2026-12-03 (results in vlm-evaluation.md); P4b built 2026-12-03; P4c-d to do; P4e (the user's review of what is unreviewed) closes P4. |
+| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. Includes a simulation test of the VLM against Gazebo's ground truth (user, 2026-12-02), counting only what is visible (occlusion), with a HERO2 candidate model. And a test set of real robot images from the user (also the paper's figures), with the expected answers, run like the replan test set. | L1 | Designed 2026-12-03 (5f, 37a-37p); P4a built 2026-12-03 (results in vlm-evaluation.md); P4b and P4c built 2026-12-03; P4d to do; P4e (the user's review of what is unreviewed) closes P4. |
 | S | Action registry: one descriptor per action (name, description, typed parameters, preconditions and effects as facts, the reasons it can give) from which the plan schema, the prompt, `compile_plan`, the describe text of a replan and the fact checks are made (4.4). First it makes today's shared frame; a schema with one shape per action replaces the frame only after a local model was measured on it with the replan set (L2). | 3 | |
 | P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
 | P2 | A classifier that matches object crops against the official pictures, behind `ed.classify` (vlm-or-llm 4.3, stage 2). | P1 | |
@@ -700,6 +700,23 @@ P4's tools are a perception service used by skills and fact checks; they are off
 | 37r | **First version: ask about everyone.** FindPeople describes every person it sees with every attribute whose source is the VLM, before filtering. It does not use the networks' answers as a pre-filter: they are the weak part (vlm-evaluation.md), and the VLM should not depend on them. This is slow with a local model (about 5-10 s per person on Qwen3.5-4B, development laptop), so it is a known limitation to improve (KNOWN_ISSUES.md). The person *detector* and its keypoints are still the VLM's input: they decide who is seen and where the crop is. |
 | 37s | **HERO starts with every person attribute from the VLM.** In skills.yaml: gesture, pose, clothing_color and garment all `vlm`. It is configuration only, so the sim test (P4d) and the robot session measure the VLM itself; a source goes back to `people_recognition` or `both` by changing one line. |
 
+### P4c as built (2026-12-03)
+
+- **`(open ?entity)`** has its check in `action_server/facts.py`. The robot looks at the middle of the entity's
+  shape, then asks robot.vlm "the <entity> is open" (the entity's box shown with its surroundings, or the whole image
+  when ED lacks it).
+  - yes is TRUE; no is FALSE (the step fails: "I see that it is not open."); unknown, or a robot without a VLM, is
+    UNKNOWN (the step's own result stands).
+  - The entity is named by its type, or by its id when the type is missing or generic (furniture: "the kitchen
+    cabinet").
+- **Generic:** the facts a VLM judges are a table, `VLM_STATEMENTS` (predicate -> statement). `(on ?x ?y)` or
+  `(in ?x ?y)` would each be one line there, plus their sentence when false. A test keeps the table, `CHECKS` and
+  `FALSE_EFFECT_SENTENCES` complete.
+- **No action declares `open` yet** (37l): that comes once S lets ask-for-help or an open action carry it. Closing
+  needs a negated effect (`(not (open ?x))`), which effects cannot express yet: to design with S.
+- **Tested** with fakes and Mockbot's VLM: every answer, the order look-then-ask, an entity ED lacks, furniture naming,
+  no VLM, and a step judged by the fact. The simulation test is part of P4d, with the furniture.
+
 ### P4b as built (2026-12-03)
 
 - **ED keeps each person's image (37q).** `ed_people_recognition`'s plugin adds a measurement to every person it
@@ -775,7 +792,8 @@ P4's tools are a perception service used by skills and fact checks; they are off
   - all of P4b, in every repo: llm_client (tokens per second), action_server (find, server start check, tests),
     ed_people_recognition (the person image), hero_description (skills.yaml) and tue_robocup (robot.vlm, attribute
     sources, FindPeople, Mockbot, docs), committed 2026-12-03 without review on the user's request;
-  - plus what P4c and P4d add.
+  - all of P4c: action_server `facts.py` (the `open` fact, `VLM_STATEMENTS`) and its tests, and these notes;
+  - plus what P4d adds.
 - **Still open from P4a:**
   - latency on HERO2 with perception running (robot session);
   - the two TODOs in the expected answers (the device, the lock).
