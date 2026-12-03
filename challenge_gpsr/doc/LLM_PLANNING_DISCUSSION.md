@@ -783,7 +783,8 @@ P4's tools are a perception service used by skills and fact checks; they are off
     pictures. The caption names the model. The 4B answers differently on two panels: it calls the waving person
     raising_right_arm and declines the pliers. No accuracy line in the figure.
 - **Reviewed by the user 2026-12-03:** the changes in llm_client, llama_server_ros, hero_bringup and action_server.
-  **P4e** is added as P4's last step: the user reviews what is not yet reviewed, before P4 is closed. That is so far
+  **P4e** is added as P4's last step: the user reviews what is not yet reviewed, before P4 is closed, with the
+  temporary guide P4_REVIEW.md (per increment: what it does, decisions, files in review order, tests, open points). That is so far
   every P4 change in tue_robocup:
   - `robot_skills/vlm` and its tests;
   - `entity_descriptions.py` and its tests;
