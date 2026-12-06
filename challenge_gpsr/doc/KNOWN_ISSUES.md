@@ -419,6 +419,10 @@ Simulation commands for this person: "the person in a t-shirt", "the standing pe
 white"; a waving person needs a Gazebo model that waves. The model is not static and was found 0.27 m from its place
 after earlier runs.
 
+Then made one source in P4f area 7 (2026-12-06): `people.yaml` is gone; the person model's entry in `objects_sdf.yaml`
+says how the people pipeline sees them (`person: {...}`), and the dummy takes the model's pose from Gazebo, so the two
+cannot differ and a pushed model is followed.
+
 ## 29. The optical-frame flip is written three times
 
 Found in the P4 review (2026-12-06). Turning a camera pose from the optical frame (z forward, y down) into geolib's

@@ -883,3 +883,16 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
     box IoU 0.90-0.95 with the person boxes; people partly hidden are still to check (KNOWN_ISSUES #30).
   - The optical-frame flip written three times (rgbd_image_buffer twice, the plugin): only duplication, parked by the
     user as KNOWN_ISSUES #29.
+- 2026-12-06, area 7 (simulated people; reviewed by the user and committed; Q1 answered yes):
+  - One source (U28, C3): people.yaml deleted; the person model's entry in the world's objects_sdf.yaml has
+    `person: {posture, tags, shirt_colors}` (the spawner ignores it); the dummy reads the people of the objects file
+    (sim_people.people_of_world, launch param world_objects_file in robot_launch_files) and takes each model's pose and
+    yaw from Gazebo (/gazebo/get_model_state; the file's place when Gazebo cannot tell); a test can still add people
+    without a model on ~world_people. The model "look next to the model" was not possible: person_standing is osrf's.
+  - sim_people.person_image_box: ROS's PinholeCameraModel (U14), the footprint turned by the yaw (lying: 1.8 m along,
+    0.6 m across; C8), cut to the colour image's size (C6), None when nothing of the person is in it (C2); the dummy
+    gives the box's two corners as keypoints; people_in_view checks the vertical field of view too (C2); people in
+    the camera frame (~people) get no picture (C5).
+  - Tests: sim_people (vertical view, the objects file, lying yaw, cut and none) and the dummy node built without ROS
+    (world people, Gazebo's pose and its fallback, people without a model, the picture only for the world's people).
+    Not run in simulation yet (area 11).

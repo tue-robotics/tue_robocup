@@ -155,8 +155,9 @@ What it shows:
 - **The whole path works:** the dummy's box, ED's picture of the person, robot.vlm, the attribute sources and
   FindPeople.
 - **The VLM judges what is shown, not what the pipeline reports:** in this run the dummy people recognition claimed a
-  raised arm and a red shirt; the VLM saw neither, and FindPeople followed the VLM. `people.yaml` has since been made
-  to say what the model shows (KNOWN_ISSUES.md #28), so both sources should now agree.
+  raised arm and a red shirt; the VLM saw neither, and FindPeople followed the VLM. Since P4f the person's look for
+  the people pipeline is written on the model's own entry in objects_sdf.yaml (KNOWN_ISSUES.md #28), so both sources
+  agree.
 - **The detector stays the bottleneck:** ED segmented no coke can, no bowl and no bottle, so they were never described
   (the checks about the whole image still saw the cans and the bowl).
 
