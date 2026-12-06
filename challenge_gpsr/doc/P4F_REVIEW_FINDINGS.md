@@ -760,6 +760,11 @@ What P4f changes that other code uses, and who uses it (grepped 2026-12-06):
 
 To discuss with the user's information on how others solve it, then design.
 
+Also in area 10 (found in area 8; the user, 2026-12-06): a person search that could check nothing (the VLM down)
+fails, and the find action tells the planner "not found", as if nobody fitted. The search reports what it could not
+check, and the find says "I could not check ..." instead. FindPeople has many users (challenges): an impact list of
+every user and regression tests pinning what each relies on, green on the old code, before the change.
+
 ### 11. Verification
 
 All suites (robot_skills, robot_smach_states, action_server, llm_client, people_recognition), the gtests (ED people
@@ -896,3 +901,17 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
   - Tests: sim_people (vertical view, the objects file, lying yaw, cut and none) and the dummy node built without ROS
     (world people, Gazebo's pose and its fallback, people without a model, the picture only for the world's people).
     Not run in simulation yet (area 11).
+- 2026-12-06, area 8 (test tools; built, waiting for the user's review):
+  - action_server: the manual model tools renamed to `*_eval.py` (vlm_photo_eval, llm_replan_eval, llm_smoke_eval;
+    every reference in action_server, hero_bringup prompts' comments, llm_client and llama_server_ros READMEs,
+    robot_skills README and llm_logs, the docs, skills, memory and the TDP scripts). vlm_photo_eval: rejudge and send
+    share `judge_description` (an attribute not asked is left out: no KeyError), any error of a request is its
+    failure, `best_detection` is the one detection matcher (vlm_compare_networks' copy removed);
+    vlm_compare_networks no longer stops at its start (SUBJECT_VIEWS moved to robot_skills.vlm in area 2). Tests:
+    rejudge of an added attribute and any request error (both red on the old code), full-size box scaling, missed
+    subject, every tool shows its help (red on the old compare script).
+  - Skill sim-validation vlm_sim_test.py: every answer judged (unchecked finds, negative finds need the person
+    detected and described, failed vs declined for checks, unknown facts declined, unmatched objects counted), exit
+    code 1, environment and FindPeople settings from the scenario, FindPeople gets the resolved sources; scenario
+    impuls: environment, find_settings, the fridge view with `(open fridge)` expected false. A scratch check with
+    fakes: 16 cases right (the old script judged 6 of them wrongly). Not run in simulation yet (area 11).

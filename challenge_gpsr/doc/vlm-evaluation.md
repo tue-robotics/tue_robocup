@@ -154,6 +154,9 @@ What it shows:
 
 - **The whole path works:** the dummy's box, ED's picture of the person, robot.vlm, the attribute sources and
   FindPeople.
+- **Since P4f the test judges every answer** (review D4, D5): in this run a find with an unchecked attribute or a
+  failed request would still have counted as right; none happened (nothing was left unchecked, no request failed).
+  The rerun (P4f area 11) adds a judged `open` case, the closed fridge.
 - **The VLM judges what is shown, not what the pipeline reports:** in this run the dummy people recognition claimed a
   raised arm and a red shirt; the VLM saw neither, and FindPeople followed the VLM. Since P4f the person's look for
   the people pipeline is written on the model's own entry in objects_sdf.yaml (KNOWN_ISSUES.md #28), so both sources
@@ -221,10 +224,10 @@ From `action_server/action_server/scripts`, with the model server running the mo
 `llm-model-server` skill, step 5):
 
 ```bash
-LLM_PROFILE=local python3 vlm_photo_test.py --workers 2 --label qwen3.5-4b --output runs/qwen3.5-4b.json
-LLM_PROFILE=local python3 vlm_photo_test.py --boxes expected detector --label qwen3.5-4b-robot --output runs/robot.json
-LLM_PROFILE=cloud python3 vlm_photo_test.py --full-size --label claude-full-size --output runs/claude-full.json
-python3 vlm_photo_test.py --report runs/*.json                       # the tables above, judged by the current answers
+LLM_PROFILE=local python3 vlm_photo_eval.py --workers 2 --label qwen3.5-4b --output runs/qwen3.5-4b.json
+LLM_PROFILE=local python3 vlm_photo_eval.py --boxes expected detector --label qwen3.5-4b-robot --output runs/robot.json
+LLM_PROFILE=cloud python3 vlm_photo_eval.py --full-size --label claude-full-size --output runs/claude-full.json
+python3 vlm_photo_eval.py --report runs/*.json                       # the tables above, judged by the current answers
 python3 vlm_compare_networks.py --detect                              # once: the networks' boxes (detections.json)
 python3 vlm_compare_networks.py --vlm runs/qwen3.5-4b.json            # the networks against one run
 ```

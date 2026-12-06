@@ -40,7 +40,7 @@ answer = vlm.check(for_job("vlm"), bgr_image, "the cabinet is open", "the cabine
 answer.answer, answer.seen  # ("no", "Both doors of the cabinet are closed.")
 ```
 
-How well each model answers is measured on photos with `action_server/scripts/vlm_photo_test.py`.
+How well each model answers is measured on photos with `action_server/scripts/vlm_photo_eval.py`.
 
 On the robot, `robot.vlm` (`vlm_part.Vlm`) finds the picture and asks:
 
