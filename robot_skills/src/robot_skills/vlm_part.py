@@ -33,19 +33,22 @@ class Vlm(RobotPart):
              robot.vlm.check("the cabinet is open", cabinet) -> CheckResult(yes, 'One door stands open.')
     """
 
-    def __init__(self, robot_name, tf_buffer, perception, ed, job=None):
+    def __init__(self, robot_name, tf_buffer, perception, ed, job=None, config=None):
         """
         :param robot_name: the robot's name
         :param tf_buffer: tf2_ros Buffer
         :param perception: the robot's Perception part (camera images)
         :param ed: the robot's ED part (entities and their images)
-        :param job: the model, anything with llm_client Job's generate; default llm_client.for_job("vlm"), made at the
-            first question, so that a missing configuration shows when the VLM is used, not when the robot starts
+        :param job: the model, anything with llm_client Job's generate; default llm_client.for_job("vlm")
+        :param config: vlm.VlmConfig, the prompts and picture settings; default vlm.load_vlm_config() (the bringup's)
+        Both defaults are made at the first question, so that a missing file shows when the VLM is used, not when the
+        robot starts.
         """
         super(Vlm, self).__init__(robot_name=robot_name, tf_buffer=tf_buffer)
         self._perception = perception
         self._ed = ed
         self._job = job
+        self._config = config
         self._bridge = CvBridge()
         forward_llm_client_logs()
 
@@ -68,8 +71,9 @@ class Vlm(RobotPart):
         if image is None:
             return self._unknown_description(attributes, "ED has no picture of {}".format(entity.uuid))
         try:
-            description = vlm.describe(self._model(), image, attributes, subject, meanings=meanings, timeout=timeout)
-        except Exception as e:  # noqa: B902 llm_client.BackendError, vlm.VlmAnswerError, settings: never into a skill
+            job, config = self._setup()
+            description = vlm.describe(job, config, image, attributes, subject, meanings=meanings, timeout=timeout)
+        except Exception as e:  # noqa: B902 llm_client.BackendError, vlm.VlmAnswerError, settings, files: never raise
             return self._unknown_description(attributes, "{} of {}: {}".format(type(e).__name__, entity.uuid, e))
         rospy.loginfo("VLM describe {}: {}{}".format(entity.uuid, description, _cost(description.completion)))
         return description
@@ -97,24 +101,28 @@ class Vlm(RobotPart):
         if entity is not None and subject is None:
             subject = "the {}".format(str(entity.etype or "object").replace("_", " "))
         try:
+            job, config = self._setup()
             if box is None:
-                result = vlm.check(self._model(), image, statement, timeout=timeout)
+                result = vlm.check(job, config, image, statement, timeout=timeout)
             else:
-                result = vlm.check(self._model(), image, statement, subject, box, timeout=timeout)
-        except Exception as e:  # noqa: B902 llm_client.BackendError, vlm.VlmAnswerError, settings: never into a skill
+                result = vlm.check(job, config, image, statement, subject, box, timeout=timeout)
+        except Exception as e:  # noqa: B902 llm_client.BackendError, vlm.VlmAnswerError, settings, files: never raise
             return self._unknown_check("{} for '{}': {}".format(type(e).__name__, statement, e))
         rospy.loginfo("VLM check '{}' ({}): {}{}".format(
             statement, "whole image" if box is None else "box {}".format(tuple(box)), result,
             _cost(result.completion)))  # fmt: skip
         return result
 
-    def _model(self):
+    def _setup(self):
+        """The model and the robot's VLM configuration, made at the first question"""
         if self._job is None:
             from llm_client import for_job
 
             self._job = for_job(VLM_JOB)
             rospy.loginfo("VLM: {}".format(self._job.describe()))
-        return self._job
+        if self._config is None:
+            self._config = vlm.load_vlm_config()
+        return self._job, self._config
 
     def _entity_image(self, entity):
         """ED's picture of the entity (BGR), or None"""

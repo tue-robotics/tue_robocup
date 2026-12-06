@@ -4,11 +4,15 @@ how they read every kind of answer, for every view and failure (LLM_PLANNING_DIS
 """
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
+
+from llm_client import SettingsError
 
 from robot_skills.vlm import (
     CONTEXT,
@@ -24,9 +28,11 @@ from robot_skills.vlm import (
     VlmAnswerError,
     check,
     describe,
+    load_vlm_config,
     make_picture,
 )
-from robot_skills.vlm import answers, prompts, views
+from robot_skills.test_tools.mock_vlm_config import CHECK_INSTRUCTIONS, DESCRIBE_INSTRUCTIONS, mock_vlm_config
+from robot_skills.vlm import answers, views
 
 PERSON = {
     "gesture": ("waving", "raising_left_arm", "none"),
@@ -35,6 +41,7 @@ PERSON = {
 }
 MEANINGS = {"garment": "the outermost garment on the upper body"}
 BOX = Box(200, 100, 280, 300)
+CONFIG = mock_vlm_config()
 
 
 class FakeJob(object):
@@ -74,10 +81,10 @@ def described(**values):
 class TestDescribe(unittest.TestCase):
     def test_sends_fixed_instructions_the_attributes_and_one_picture(self):
         job = FakeJob(described(gesture="waving", pose="sitting", garment="sweater"))
-        description = describe(job, frame(), PERSON, "the person", BOX, meanings=MEANINGS, timeout=4.0)
+        description = describe(job, CONFIG, frame(), PERSON, "the person", BOX, meanings=MEANINGS, timeout=4.0)
 
         call = job.calls[0]
-        self.assertEqual(prompts.DESCRIBE_INSTRUCTIONS, call.system_prompt)  # the same for every request: cached
+        self.assertEqual(DESCRIBE_INSTRUCTIONS, call.system_prompt)  # the same for every request: cached
         self.assertEqual(("description", 4.0, 1), (call.schema_name, call.timeout, len(call.images)))
         self.assertEqual(answers.description_schema(PERSON), call.schema)
         self.assertIn("The picture shows the person.", job.question)
@@ -90,7 +97,7 @@ class TestDescribe(unittest.TestCase):
 
     def test_every_kind_of_answer(self):
         job = FakeJob(described(gesture="none", pose="unknown", garment=("other", "a hoodie")))
-        description = describe(job, frame(), PERSON, "the person", BOX)
+        description = describe(job, CONFIG, frame(), PERSON, "the person", BOX)
         self.assertEqual(("none", UNKNOWN, OTHER), tuple(description.value(n) for n in PERSON))
         self.assertEqual("a hoodie", description.answers["garment"].words)
         self.assertEqual("", description.answers["pose"].words)
@@ -124,16 +131,16 @@ class TestDescribe(unittest.TestCase):
     def test_an_answer_that_is_no_json_object_is_an_error(self):
         for text in ("", "the person sits", "[1, 2]", "null"):
             with self.assertRaises(VlmAnswerError, msg=text):
-                describe(FakeJob(text), frame(), PERSON, "the person", BOX)
+                describe(FakeJob(text), CONFIG, frame(), PERSON, "the person", BOX)
 
     def test_wrong_calls_are_refused_before_asking(self):
         job = FakeJob("{}")
         with self.assertRaises(ValueError):
-            describe(job, frame(), {}, "the person", BOX)
+            describe(job, CONFIG, frame(), {}, "the person", BOX)
         with self.assertRaises(ValueError):
-            describe(job, frame(), PERSON, "the person", BOX, view=WHOLE)
+            describe(job, CONFIG, frame(), PERSON, "the person", BOX, view=WHOLE)
         with self.assertRaises(ValueError):
-            describe(job, frame(), PERSON, "the person", None, view=CONTEXT)
+            describe(job, CONFIG, frame(), PERSON, "the person", None, view=CONTEXT)
         self.assertEqual([], job.calls)
 
     def test_failures_of_the_model_are_raised(self):
@@ -145,7 +152,7 @@ class TestDescribe(unittest.TestCase):
                 raise Unreachable("no model server")
 
         with self.assertRaises(Unreachable):
-            describe(FailingJob("{}"), frame(), PERSON, "the person", BOX)
+            describe(FailingJob("{}"), CONFIG, frame(), PERSON, "the person", BOX)
 
 
 class TestCheck(unittest.TestCase):
@@ -153,31 +160,31 @@ class TestCheck(unittest.TestCase):
         for given, expected in [("yes", YES), ("No", NO), ("unknown", UNKNOWN), (True, YES), (False, NO),
                                 ("true", YES)]:  # fmt: skip
             job = FakeJob({"seen": "both doors are shut", "answer": given})
-            result = check(job, frame(), " the cabinet is open ", "the cabinet", BOX)
+            result = check(job, CONFIG, frame(), " the cabinet is open ", "the cabinet", BOX)
             self.assertEqual((expected, "both doors are shut"), (result.answer, result.seen), given)
-        self.assertEqual(prompts.CHECK_INSTRUCTIONS, job.calls[0].system_prompt)
+        self.assertEqual(CHECK_INSTRUCTIONS, job.calls[0].system_prompt)
         self.assertEqual(("check", answers.check_schema()), (job.calls[0].schema_name, job.calls[0].schema))
         self.assertTrue(job.question.endswith("Statement: the cabinet is open"))
         self.assertEqual(["seen", "answer"], job.calls[0].schema["required"])  # the model looks before it answers
 
     def test_default_view_context_with_a_box_whole_without(self):
         job = FakeJob({"seen": "", "answer": "yes"})
-        check(job, frame(), "the person is sitting", "the person", BOX)
+        check(job, CONFIG, frame(), "the person is sitting", "the person", BOX)
         self.assertIn("The person is in the middle of the picture.", job.question)
-        check(job, frame(), "there is a coke on the table")
+        check(job, CONFIG, frame(), "there is a coke on the table")
         self.assertEqual("Statement: there is a coke on the table", job.question)
         self.assertEqual((480, 640), job.picture().shape[:2])
 
     def test_an_unreadable_answer_is_an_error(self):
         for answer in ({"seen": "x", "answer": "maybe"}, {"seen": "x"}, "yes"):
             with self.assertRaises(VlmAnswerError, msg=answer):
-                check(FakeJob(answer), frame(), "the door is open")
+                check(FakeJob(answer), CONFIG, frame(), "the door is open")
 
     def test_wrong_calls_are_refused(self):
         with self.assertRaises(ValueError):
-            check(FakeJob("{}"), frame(), "  ")
+            check(FakeJob("{}"), CONFIG, frame(), "  ")
         with self.assertRaises(ValueError):
-            check(FakeJob("{}"), frame(), "the door is open", box=BOX)  # a box without its subject
+            check(FakeJob("{}"), CONFIG, frame(), "the door is open", box=BOX)  # a box without its subject
 
 
 class TestViews(unittest.TestCase):
@@ -187,41 +194,85 @@ class TestViews(unittest.TestCase):
                           MARKED: "The person is inside the cyan box.", WHOLE: None}  # fmt: skip
         self.assertEqual(set(VIEWS), set(expected_where))
         for view in VIEWS:
-            picture = make_picture(image, view, BOX, "the person")
+            picture = make_picture(CONFIG, image, view, BOX, "the person")
             self.assertEqual(expected_where[view], picture.where, view)
             self.assertTrue(picture.jpeg.startswith(b"\xff\xd8\xff"), view)
 
     def test_crop_is_the_box_with_a_margin_enlarged(self):
-        decoded = cv2.imdecode(np.frombuffer(make_picture(frame(), CROP, BOX).jpeg, np.uint8), cv2.IMREAD_COLOR)
+        decoded = cv2.imdecode(np.frombuffer(make_picture(CONFIG, frame(), CROP, BOX).jpeg, np.uint8), cv2.IMREAD_COLOR)
         # box 80 x 200, margin 10 % (8 and 20 px) -> 96 x 240, enlarged to a long side of 448
         self.assertEqual((448, 179), decoded.shape[:2])
 
     def test_context_is_twice_the_box_clipped_to_the_image(self):
-        box = views.scale_box(BOX, views.CONTEXT_SCALE, 640, 480)
+        box = views.scale_box(BOX, CONFIG.context_scale, 640, 480)
         self.assertEqual(Box(160, 0, 320, 400), box)
 
     def test_marked_draws_a_cyan_box_on_the_whole_image(self):
-        decoded = cv2.imdecode(np.frombuffer(make_picture(frame(), MARKED, BOX).jpeg, np.uint8), cv2.IMREAD_COLOR)
+        decoded = cv2.imdecode(
+            np.frombuffer(make_picture(CONFIG, frame(), MARKED, BOX).jpeg, np.uint8), cv2.IMREAD_COLOR
+        )
         self.assertEqual((480, 640), decoded.shape[:2])
         b, g, r = decoded[BOX.y_min + 1, (BOX.x_min + BOX.x_max) // 2].astype(int)
         self.assertTrue(b > 200 and g > 200 and r < 60, (b, g, r))
 
     def test_a_large_picture_is_never_made_smaller(self):
         big = np.zeros((1536, 2048, 3), np.uint8)
-        decoded = cv2.imdecode(np.frombuffer(make_picture(big, WHOLE).jpeg, np.uint8), cv2.IMREAD_COLOR)
+        decoded = cv2.imdecode(np.frombuffer(make_picture(CONFIG, big, WHOLE).jpeg, np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual((1536, 2048), decoded.shape[:2])
 
     def test_an_image_that_is_the_subject(self):
-        picture = make_picture(frame()[100:300, 200:280], CROP, None, "the object")
+        picture = make_picture(CONFIG, frame()[100:300, 200:280], CROP, None, "the object")
         self.assertEqual("The picture shows the object.", picture.where)
 
     def test_wrong_views_and_boxes(self):
         for view, box in [("zoom", BOX), (CONTEXT, None), (MARKED, None), (CROP, Box(700, 10, 800, 20)),
                           (CROP, Box(10, 10, 10, 20))]:  # fmt: skip
             with self.assertRaises(ValueError, msg=(view, box)):
-                make_picture(frame(), view, box)
+                make_picture(CONFIG, frame(), view, box)
         with self.assertRaises(ValueError):
-            make_picture(np.zeros((0, 0, 3), np.uint8), WHOLE)
+            make_picture(CONFIG, np.zeros((0, 0, 3), np.uint8), WHOLE)
+
+
+BRINGUP_FILES = {
+    "vlm.yaml": "views: {crop_margin: 0.1, crop_margin_pixels: 8, context_scale: 2.0, mark_colour: [255, 255, 0], "
+                "mark_name: cyan}\npicture: {min_long_side: 448, jpeg_quality: 90}\n",
+    "vlm_describe.md": "<!-- for the editors -->\n## instructions\nAnswer {{other}} or {{unknown}}.\n"
+                       "## question\n{{where}}\n\nAttributes:\n{{attributes}}\n",
+    "vlm_check.md": "## instructions\nSay {{unknown}} when you cannot tell.\n## question\n{{where}}\n\n"
+                    "Statement: {{statement}}\n",
+    "vlm_views.md": "## crop\nThe picture shows {{subject}}.\n## context\n{{Subject}} is in the middle.\n"
+                    "## marked\n{{Subject}} is inside the {{mark_name}} box.\n",
+}  # fmt: skip
+
+
+class TestConfig(unittest.TestCase):
+    """load_vlm_config reads the robot's prompts and settings from its bringup, and refuses a wrong file at once"""
+
+    def load(self, **changed_files):
+        bringup = tempfile.TemporaryDirectory()
+        self.addCleanup(bringup.cleanup)
+        folder = Path(bringup.name) / "parameters" / "llm"
+        folder.mkdir(parents=True)
+        for name, text in dict(BRINGUP_FILES, **changed_files).items():
+            (folder / name).write_text(text)
+        return load_vlm_config({"ROBOT_BRINGUP_PATH": bringup.name})
+
+    def test_the_prompts_and_settings(self):
+        config = self.load()
+        self.assertEqual("Answer other or unknown.", config.describe.instructions)  # filled once, cached by the server
+        self.assertEqual("Say unknown when you cannot tell.", config.check.instructions)
+        self.assertEqual(mock_vlm_config(describe=config.describe, check=config.check, where=config.where), config)
+        job = FakeJob({"seen": "", "answer": "yes"})
+        check(job, config, frame(), "the door is open", "the door", BOX)
+        self.assertEqual("The door is in the middle.\n\nStatement: the door is open", job.question)
+
+    def test_a_wrong_file_is_refused(self):
+        for name, text in [("vlm.yaml", "views: {}\npicture: {}\n"),
+                           ("vlm_describe.md", "## instructions\nLook.\n"),
+                           ("vlm_check.md", BRINGUP_FILES["vlm_check.md"].replace("statement", "statment")),
+                           ("vlm_views.md", "## crop\nThe picture shows {{subject}}.\n")]:  # fmt: skip
+            with self.assertRaises(SettingsError, msg=name):
+                self.load(**{name: text})
 
 
 if __name__ == "__main__":

@@ -5,59 +5,49 @@ the whole image (LLM_PLANNING_DISCUSSION.md 37j).
 Cutting out helps a model with small subjects; the surroundings help with what is relative to them (a door in its frame,
 a person on a chair); marking keeps the whole image while the answer stays about one subject. Which view fits a use is
 measured (the photo evaluation), not assumed. Small pictures are enlarged, so that the model's image encoder spends
-more of its patches on the subject; a picture is never made smaller.
+more of its patches on the subject; a picture is never made smaller. The margins, sentences, sizes and colours are the
+robot's configuration (config.VlmConfig, from the bringup).
 """
 
 from collections import namedtuple
 
 import cv2
+from llm_client import render_prompt
 
 #: A box in an image, in pixels: x to the right, y down, from the minimum up to (not including) the maximum
 Box = namedtuple("Box", ["x_min", "y_min", "x_max", "y_max"])
 
 #: The subject's box with a small margin
 CROP = "crop"
-#: The subject's box made twice as wide and high, around the same centre
+#: The subject's box made larger (twice as wide and high), around the same centre
 CONTEXT = "context"
 #: The whole image, with the subject's box drawn on it
 MARKED = "marked"
 #: The whole image, no subject
 WHOLE = "whole"
 VIEWS = (CROP, CONTEXT, MARKED, WHOLE)
-
-#: The colour of the box of the marked view (BGR): cyan, which no attribute's list has, so it is not taken for the
-#: subject's colour
-MARK_COLOUR = (255, 255, 0)
-MARK_NAME = "cyan"
-
-#: A margin around a crop, as a part of the box's size, and at least this many pixels
-CROP_MARGIN = 0.1
-CROP_MARGIN_PIXELS = 8
-#: How much larger the context view is than the box
-CONTEXT_SCALE = 2.0
-#: The longest side a shown picture gets at least, in pixels (a smaller one is enlarged)
-MIN_LONG_SIDE = 448
-JPEG_QUALITY = 90
+#: The views that show a subject, so have a sentence that says where it is
+SUBJECT_VIEWS = (CROP, CONTEXT, MARKED)
 
 #: One picture for a model: the encoded image, and where in it the subject is, as a sentence for the prompt (None for
 #: the whole view)
 Picture = namedtuple("Picture", ["jpeg", "where"])
 
 
-def make_picture(image, view, box=None, subject="the subject", min_long_side=MIN_LONG_SIDE):
+def make_picture(config, image, view, box=None, subject="the subject"):
     """
     The picture of one view of a camera image, encoded as JPEG, with a sentence that tells the model where the subject
     is.
 
-    Example: make_picture(frame, CONTEXT, Box(200, 180, 240, 260), "the person") ->
+    Example: make_picture(config, frame, CONTEXT, Box(200, 180, 240, 260), "the person") ->
         Picture(jpeg=b"\\xff\\xd8...", where="The person is in the middle of the picture.")
 
+    :param config: config.VlmConfig: the margins, the sentences, the picture size and quality
     :param image: the camera image, a numpy array of height x width x 3 (BGR, as cv_bridge and cv2 give it)
     :param view: CROP, CONTEXT, MARKED or WHOLE
     :param box: the subject's Box in the image; None when the image already shows only the subject (an ED measurement
         image), which allows CROP (the whole image then) and WHOLE
     :param subject: what the subject is, as the prompt names it, e.g. "the person", "the cabinet"
-    :param min_long_side: a picture whose longest side is shorter is enlarged to this (0: never)
     :return: Picture
     :raises ValueError: for an unknown view, an empty image or box, or CONTEXT / MARKED without a box
     """
@@ -67,25 +57,25 @@ def make_picture(image, view, box=None, subject="the subject", min_long_side=MIN
         raise ValueError("A view needs a colour image (height x width x 3)")
     if box is None and view in (CONTEXT, MARKED):
         raise ValueError("The {} view needs the subject's box".format(view))
+    height, width = image.shape[:2]
     if box is not None:
-        box = clip_box(box, image.shape[1], image.shape[0])
+        box = clip_box(box, width, height)
 
     if view == WHOLE:
-        picture, where = image, None
+        picture = image
     elif box is None:  # the image is the subject
-        picture, where = image, "The picture shows {}.".format(subject)
+        picture, view = image, CROP
     elif view == CROP:
-        picture = cut(image, grow_box(box, CROP_MARGIN, CROP_MARGIN_PIXELS, image.shape[1], image.shape[0]))
-        where = "The picture shows {}.".format(subject)
+        picture = cut(image, grow_box(box, config.crop_margin, config.crop_margin_pixels, width, height))
     elif view == CONTEXT:
-        picture = cut(image, scale_box(box, CONTEXT_SCALE, image.shape[1], image.shape[0]))
-        where = "{} is in the middle of the picture.".format(_capitalised(subject))
+        picture = cut(image, scale_box(box, config.context_scale, width, height))
     else:  # MARKED
         picture = image.copy()
-        thickness = max(2, int(round(0.005 * max(image.shape[:2]))))
-        cv2.rectangle(picture, (box.x_min, box.y_min), (box.x_max - 1, box.y_max - 1), MARK_COLOUR, thickness)
-        where = "{} is inside the {} box.".format(_capitalised(subject), MARK_NAME)
-    return Picture(encode_jpeg(enlarge(picture, min_long_side)), where)
+        thickness = max(2, int(round(0.005 * max(width, height))))
+        cv2.rectangle(picture, (box.x_min, box.y_min), (box.x_max - 1, box.y_max - 1), config.mark_colour, thickness)
+    where = None if view == WHOLE else render_prompt(config.where[view], {
+        "subject": subject, "Subject": _capitalised(subject), "mark_name": config.mark_name})  # fmt: skip
+    return Picture(encode_jpeg(enlarge(picture, config.min_long_side), config.jpeg_quality), where)
 
 
 def clip_box(box, width, height):
@@ -143,9 +133,9 @@ def enlarge(image, min_long_side):
     return cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
 
 
-def encode_jpeg(image):
-    """The image as JPEG bytes, as llm_client takes images"""
-    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+def encode_jpeg(image, quality):
+    """The image as JPEG bytes of this quality (0-100), as llm_client takes images"""
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise ValueError("The image could not be encoded as JPEG")
     return encoded.tobytes()

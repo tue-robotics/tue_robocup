@@ -5,7 +5,8 @@ llm_client's "vlm" job (LLM_PLANNING_DISCUSSION.md 5f, GLOSSARY.md Describe and 
 - describe: the attributes of one person or object, each a value of its list, OTHER (with a few words) or UNKNOWN;
 - check: whether one statement holds, YES, NO or UNKNOWN, with what the model saw;
 - views: which picture of the camera image the model is shown (the subject cut out, with its surroundings, marked in
-  the whole image, or the whole image).
+  the whole image, or the whole image);
+- config: the prompts and picture settings, from the robot's bringup (parameters/llm/vlm*.md, vlm.yaml).
 
 No ROS here: the lists of attributes come from the caller (robot_smach_states for people, the environment's object list
 for objects), the image from the robot part or a file.
@@ -21,5 +22,6 @@ from .answers import (
     Description,
     VlmAnswerError,
 )
+from .config import VlmConfig, load_vlm_config
 from .tools import check, describe
 from .views import CONTEXT, CROP, MARKED, VIEWS, WHOLE, Box, make_picture

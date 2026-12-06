@@ -17,7 +17,8 @@ from ed.entity import Entity
 from ed.shape import RightPrism
 from geometry_msgs.msg import TransformStamped
 
-from robot_skills.vlm import UNKNOWN, YES, prompts
+from robot_skills.test_tools.mock_vlm_config import DESCRIBE_INSTRUCTIONS, mock_vlm_config
+from robot_skills.vlm import UNKNOWN, YES
 from robot_skills.vlm_part import Vlm
 
 GARMENT = {"garment": ("jacket", "shirt", "sweater")}
@@ -66,8 +67,8 @@ class VlmPartTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def part(self, job):
-        return Vlm("hero", self.tf, self.perception, self.ed, job=job)
+    def part(self, job, config=None):
+        return Vlm("hero", self.tf, self.perception, self.ed, job=job, config=config or mock_vlm_config())
 
 
 class TestDescribe(VlmPartTest):
@@ -77,7 +78,7 @@ class TestDescribe(VlmPartTest):
         self.assertEqual(("jacket", None), (description.value("garment"), description.failure))
         self.ed.get_entity_info.assert_called_once_with("person-1")
         instructions, question, images = job.requests[0]
-        self.assertEqual((prompts.DESCRIBE_INSTRUCTIONS, 1), (instructions, images))
+        self.assertEqual((DESCRIBE_INSTRUCTIONS, 1), (instructions, images))
         self.assertIn("The picture shows the person.", question)
 
     def test_an_object_is_never_named_by_its_type(self):
@@ -98,6 +99,13 @@ class TestDescribe(VlmPartTest):
         description = self.part(job).describe(entity("person-1", "person"), GARMENT)
         self.assertEqual(UNKNOWN, description.value("garment"))
         self.assertIn("model server unreachable", description.failure)
+
+    def test_a_robot_without_its_vlm_files_gives_unknown_not_an_exception(self):
+        part = Vlm("hero", self.tf, self.perception, self.ed, job=FakeJob({}))  # the config from the bringup
+        with mock.patch.dict("os.environ", {"ROBOT_BRINGUP_PATH": "/nonexistent_bringup"}):
+            description = part.describe(entity("person-1", "person"), GARMENT)
+        self.assertEqual(UNKNOWN, description.value("garment"))
+        self.assertIn("vlm.yaml does not exist", description.failure)
 
 
 class TestCheck(VlmPartTest):

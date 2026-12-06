@@ -2,22 +2,24 @@
 describe and check: one question about a camera image to a vision-language model (GLOSSARY.md Describe, Check).
 
 They take the model as a `job` (llm_client.for_job("vlm"), or anything with its generate method), so a test passes
-a fake one and the photo evaluation any model. Failures are raised: llm_client's BackendError (no server, timeout) and
+a fake one and the photo evaluation any model, and the robot's prompts and picture settings as a `config`
+(config.load_vlm_config(), from the bringup). Failures are raised: llm_client's BackendError (no server, timeout) and
 VlmAnswerError (an answer that cannot be read). The robot part turns them into UNKNOWN; an evaluation counts them.
 """
 
 from . import answers, prompts, views
 
 
-def describe(job, image, attributes, subject, box=None, view=views.CROP, meanings=None, timeout=None):
+def describe(job, config, image, attributes, subject, box=None, view=views.CROP, meanings=None, timeout=None):
     """
     Ask a VLM for the attributes of one person or object in a camera image.
 
-    Example: describe(for_job("vlm"), frame, person_attributes_to_describe(), "the person", Box(210, 40, 330, 470),
-                      meanings=PERSON_ATTRIBUTE_MEANINGS) ->
+    Example: describe(for_job("vlm"), load_vlm_config(), frame, person_attributes_to_describe(), "the person",
+                      Box(210, 40, 330, 470), meanings=PERSON_ATTRIBUTE_MEANINGS) ->
         Description(gesture=waving, pose=sitting, clothing_color=blue, garment=sweater)
 
     :param job: the model, e.g. llm_client.for_job("vlm")
+    :param config: config.VlmConfig: the prompts and picture settings
     :param image: the camera image, numpy height x width x 3, BGR
     :param attributes: dict attribute -> its values (e.g. robot_smach_states' person_attributes_to_describe())
     :param subject: what is described, as the prompt names it, e.g. "the person", "the object"
@@ -34,10 +36,10 @@ def describe(job, image, attributes, subject, box=None, view=views.CROP, meaning
         raise ValueError("describe needs at least one attribute")
     if view == views.WHOLE:
         raise ValueError("describe is about one subject; the whole view shows none")
-    picture = views.make_picture(image, view, box, subject)
-    question = prompts.describe_question(attributes, meanings, picture.where)
+    picture = views.make_picture(config, image, view, box, subject)
+    question = prompts.describe_question(config, attributes, meanings, picture.where)
     completion = job.generate(
-        prompts.DESCRIBE_INSTRUCTIONS,
+        config.describe.instructions,
         [{"role": "user", "content": question}],
         answers.description_schema(attributes),
         schema_name="description",
@@ -47,14 +49,16 @@ def describe(job, image, attributes, subject, box=None, view=views.CROP, meaning
     return answers.Description(answers.read_description(completion.text, attributes), completion)
 
 
-def check(job, image, statement, subject=None, box=None, view=None, timeout=None):
+def check(job, config, image, statement, subject=None, box=None, view=None, timeout=None):
     """
     Ask a VLM whether one statement holds in a camera image.
 
-    Example: check(for_job("vlm"), frame, "the cabinet is open", "the cabinet", Box(100, 20, 400, 470)) ->
+    Example: check(for_job("vlm"), load_vlm_config(), frame, "the cabinet is open", "the cabinet", Box(100, 20, 400, 470))
+        ->
         CheckResult(no, 'Both doors of the cabinet are closed.')
 
     :param job: the model, e.g. llm_client.for_job("vlm")
+    :param config: config.VlmConfig: the prompts and picture settings
     :param image: the camera image, numpy height x width x 3, BGR
     :param statement: what should hold, as a sentence, e.g. "the cabinet is open"
     :param subject: what the statement is about, as the prompt names it; needed with a box
@@ -72,10 +76,10 @@ def check(job, image, statement, subject=None, box=None, view=None, timeout=None
         raise ValueError("check with a box needs the subject it shows")
     if view is None:
         view = views.CONTEXT if box is not None else views.WHOLE
-    picture = views.make_picture(image, view, box, subject or "the subject")
+    picture = views.make_picture(config, image, view, box, subject or "the subject")
     completion = job.generate(
-        prompts.CHECK_INSTRUCTIONS,
-        [{"role": "user", "content": prompts.check_question(statement.strip(), picture.where)}],
+        config.check.instructions,
+        [{"role": "user", "content": prompts.check_question(config, statement.strip(), picture.where)}],
         answers.check_schema(),
         schema_name="check",
         images=[picture.jpeg],

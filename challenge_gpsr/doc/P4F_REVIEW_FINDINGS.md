@@ -767,3 +767,20 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
   (addPerson, removeUnknownPeople), the plugin uses them, gtest test_people_in_world (red on the old typing, green
   now), catkin_lint clean; the package's small library renamed ed_people_recognition_person_image -> _people (it now holds
   both); robot_skills world_model_ed.detect_people docstring states the rule. Reviewed by the user and committed.
+- 2026-12-06, area 1 (configuration and prompts; reviewed by the user and committed; revised after the first review:
+  no hero_bringup test, names, mock_vlm_config):
+  - llm_client: `config.llm_config_file` (a file in <bringup>/parameters/llm, or its override; config_path uses it);
+    `prompt_loader.py`: `load_prompt`, `render_prompt` (moved from action_server.llm.knowledge, now SettingsError),
+    `prompt_parts` ("## name" parts); test_prompt_loader.py (9, with the moved cases and the doctests).
+  - action_server: knowledge.py keeps only the vocabulary; planner.py `INSTRUCTIONS_FILE` and `load_instructions()`
+    (used by from_config, llm_measure, llm_smoke_test); the planner test checks that instructions with an unknown
+    placeholder are refused; vlm_photo_test and llm_measure load the robot's VLM config and pass it.
+  - hero_bringup parameters/llm: vlm_describe.md, vlm_check.md, vlm_views.md (texts byte-identical to the old Python
+    ones, checked), vlm.yaml (the view and picture numbers). No test in the bringup (the user: it is configuration;
+    load_vlm_config checks the files when the robot loads them).
+  - robot_skills: vlm/config.py (VlmConfig, load_vlm_config: every template checked at load), prompts.py fills the
+    templates, views.make_picture and describe/check take the config, the part loads it at its first question (a
+    missing file -> UNKNOWN with the reason, tested); test_tools/mock_vlm_config.py (mock_vlm_config, a mock for the tests
+    of robot_skills and action_server; in src because another package cannot import a package's test folder); module constants for margins,
+    sizes, colours and prompts removed.
+  - The TDP figure scripts (uncommitted) pass the config.
