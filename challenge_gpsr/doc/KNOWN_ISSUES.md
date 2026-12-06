@@ -441,3 +441,22 @@ limbs get probabilities below 0.2 (then they are dropped as intended) or between
 low for the picture). The check: the person boxes from all keypoints and from the kept ones against the expected boxes,
 as in the table.
 
+
+## 31. get_rgb_depth_caminfo can return a frame from before the call
+
+Found in the P4 review (2026-12-06, finding A4). `robot.perception.get_rgb_depth_caminfo()` (robot_skills
+perception.py) waits up to its timeout for a synchronised colour image, depth image and depth camera info. When none
+arrives in time it returns the previous call's frame without saying so, and its synchroniser accepts images up to
+10 s apart. A caller that just turned the head can then work on what the camera saw before the turn. It also needs the
+depth topics, and gives the depth camera's info, not the colour camera's.
+
+robot.vlm no longer uses it: P4f added `get_rgb_image_and_info()` (a rectified colour image taken after the call, with
+its own camera info, nothing on a timeout). The function itself was left unchanged, because about 15 places use it:
+FindPeople and FindPerson (`find_people_in_room.py`, `find_person_in_room.py`), `human_interaction.py`,
+`entity_from_operator_pose.py`, `guidance.py`, ED's `detect_people` path (`world_model_ed.py`), the challenges final,
+find_my_mates, hand_me_that and restaurant, and an example. Not seen to go wrong yet; a slow camera or a busy laptop
+would show it as people detected in the previous view.
+
+The fix: a frame stamped after the call or nothing (a timeout gives None, None, None, which it already returns
+when it never had a frame), and a slop of the camera's frame period. Before the change: an impact list of the users above, and regression tests of what each
+does with a None frame.

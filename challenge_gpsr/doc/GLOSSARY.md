@@ -41,8 +41,8 @@ Example: "grab a fruit from the dinner table" has the description {category: fru
 _Avoid_: descriptor, filter, query
 
 **Attribute**:
-One property in a description, with a value from a fixed list taken from the rulebook.
-Example: category = fruit, gesture = waving, pose = sitting, clothing colour = red.
+One property in a description, with a value from a fixed list taken from the rulebook. Whether a person or object has it is judged by the attribute's source.
+Example: category = fruit, gesture = waving, pose = sitting, clothing colour = red, garment = jacket.
 _Avoid_: descriptor, property, tag
 
 **Question**:
@@ -90,8 +90,8 @@ Example: the apple HERO took from the dinner table and placed on the closet is a
 _Avoid_: handle, alias, nickname, id (the world model's id is not an anchor)
 
 **Fact**:
-One statement about the world that HERO can check: what an arm holds, where HERO is, whether an entity that fits a description exists.
-Example: holding(left arm, apple-3); at(dinner_table).
+One statement about the world that HERO can check: what an arm holds, where HERO is, whether an entity that fits a description exists, whether a piece of furniture is open.
+Example: holding(left arm, apple-3); at(dinner_table); open(fridge), checked by asking the VLM "is the fridge open?".
 _Avoid_: condition, state, predicate (outside planner code)
 
 **Effect**:
@@ -133,16 +133,16 @@ _Avoid_: "the LLM" (for the process), backend (the client's adapter to a server 
 
 **Describe**:
 Asking the VLM for the attributes of one person or object in an image. Each attribute gets a value from its fixed list; other, with a few words saying what it is, when the image shows a value the list does not have; or unknown when the image does not show it.
-Example: a picture of a seated person waving -> garment = sweater, clothing colour = blue, pose = sitting, gesture = waving; a picture of pliers -> name = other ("red pliers").
+Example: a picture of a seated person waving -> garment = sweater, clothing colour = blue, pose = sitting, gesture = waving; a picture of pliers -> type = other ("red pliers").
 _Avoid_: caption, recognise
 
 **Check**:
-Asking the VLM whether one statement holds in an image. The answer is yes, no or unknown, with what it saw.
-Example: "the cabinet is open" -> no ("both doors are shut").
-_Avoid_: question (that is asking a person), verify
+Asking the VLM one closed question about an image: a question answered yes or no. The answer is yes, no or unknown (the image does not show it), with what it saw.
+Example: "is the cabinet open?" -> no ("both doors are shut").
+_Avoid_: statement, verify; "question" alone (a Question is what HERO asks a person)
 
 **Attribute source**:
-Who judges whether a seen person or object has an attribute value of a description: the people pipeline, the VLM, or both (they must agree). Each robot names a source per attribute. A source that cannot tell leaves the attribute unchecked: the person still fits, and the robot can say what it could not check.
+Who judges whether a seen person or object has an attribute value of a description: the people pipeline or the VLM, one per attribute, named by each robot. A source that cannot tell leaves the attribute unchecked: the person still fits, but after anyone of whom everything was told, and the robot says what it could not check.
 Example: HERO judges the garment with the VLM; with only the people pipeline the garment is unchecked.
 _Avoid_: backend, checker
 

@@ -915,3 +915,10 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
     code 1, environment and FindPeople settings from the scenario, FindPeople gets the resolved sources; scenario
     impuls: environment, find_settings, the fridge view with `(open fridge)` expected false. A scratch check with
     fakes: 16 cases right (the old script judged 6 of them wrongly). Not run in simulation yet (area 11).
+- 2026-12-06, area 8 reviewed by the user and committed. Area 9 (docs and skills; built, waiting for the user's
+  review): GLOSSARY (Attribute, Fact with open, Describe's type, Check as a closed question, Attribute source without
+  both); LLM_PLANNING_DISCUSSION decisions 37c, 37f, 37g, 37i, 37k, 37l, 37m, 37q, 37s say the design as built, a
+  "P4f as built" section, the older as-built sections marked with what P4f changed; KNOWN_ISSUES #31
+  (get_rgb_depth_caminfo can return a frame from before the call; its users listed); P4_REVIEW "P4f as built" (areas
+  and commits) instead of the proposal; robot_skills README's VLM section to the current API; tue-ros-dev skill: the
+  two layers of a model-backed part.

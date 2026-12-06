@@ -683,17 +683,17 @@ P4's tools are a perception service used by skills and fact checks; they are off
 |---|---|
 | 37a | P4 is built around the tools: `describe` and `check` first as a library, which the real-image evaluation runs, so the paper reports the tool the robot uses. Increments: **P4a** the library, the evaluation, the comparison with the existing networks and the paper's figure (by 2026-12-05); **P4b** the robot part (crops from perception, attribute sources, garment in `find`); **P4c** the `open` fact; **P4d** the simulation test. |
 | 37b | `describe(picture, attributes)`: the caller passes the attributes it wants as a dict `{attribute: [values]}`; every requested attribute is answered with a value of its list, `other` with a few words saying what it is (a value the list lacks), or `unknown` (the picture does not show it). Gesture may also be `none` (seen, no gesture), only in describe's answer: the planner's lists do not get it, so a plan can never ask for "a person without a gesture". |
-| 37c | `check(picture, statement)`: a **statement**, not a question (a Question is what HERO asks a person), answered yes, no or unknown with what the model saw. A fact maps to a statement: `(open cabinet)` -> "the cabinet is open". |
+| 37c | `check(picture, question)`: one **closed question** (yes or no), as a command asks it, answered yes, no or unknown with what the model saw. A fact maps to a question: `(open cabinet)` -> "is the cabinet open?". (P4f, the user's comment 8: it took a statement at first; a closed question is what the design and the paper say. A Question in the glossary is what HERO asks a person; the VLM's is always called a closed question.) |
 | 37d | One source of truth per vocabulary, never in the VLM code: people `PERSON_ATTRIBUTES` (robot_smach_states), objects the environment's object list (robocup_knowledge; `name` and `category` always asked, `colour` when the caller wants it, since commands describe things by colour). One colour list `COLOURS` in `entity_descriptions.py`, used by clothing colour and object colour, extended with green, brown, purple and pink. Adding an attribute or value is a change at its source only. Doritos (snack) and the alias `cola` for coke are added to impuls (the lab's default list; every competition has its own). |
 | 37e | Meanings: left and right are the person's own; one gesture value, the most specific (waving before a raised arm); garment is the outermost upper-body garment and clothing colour its main colour; no age or gender. |
-| 37f | Where: a module `robot_skills/vlm` (prompts, answer formats, describe, check, crops and views; no ROS calls) and a robot part `robot.vlm` that takes the camera frame, cuts the crop and calls the module through `llm_client.for_job("vlm")`. robot_skills gets the dependency on llm_client. The planner stays in action_server (it knows actions, schema and outcomes); the VLM tools are a robot capability any skill can use. `forward_llm_client_logs` moves to robot_skills, used by both, and the request log line gets tokens per second. |
-| 37g | Without a model server or with a malformed answer the part answers `unknown`, logs why and reports itself not operational; it never raises into a skill. Mockbot gets a `vlm` mock (unknown unless a test sets answers) and the `get_image` / `detect_person_3d` mocks it lacks. |
+| 37f | Where: a module `robot_skills/vlm`, one file per tool (`describe_tool.py`, `check_tool.py`) next to the shared answers, views, projection and configuration; no ROS calls. Its prompts and picture settings are the robot's configuration, in the bringup (`hero_bringup/parameters/llm/vlm_describe.md`, `vlm_check.md`, `vlm_views.md`, `vlm.yaml`), read by `load_vlm_config`, which checks every template at load (P4f: they were Python constants). A robot part `robot.vlm` takes the picture (where it comes from is the part's job) and calls the module through `llm_client.for_job("vlm")`. robot_skills gets the dependency on llm_client. The planner stays in action_server (it knows actions, schema and outcomes); the VLM tools are a robot capability any skill can use. `forward_llm_client_logs` moves to robot_skills, used by both, and the request log line gets tokens per second. |
+| 37g | The part never raises into a skill: every failure is an `unknown` answer with `failure` saying why. A model that cannot be reached makes the part not operational until it answers again; a malformed answer is logged; a wrong call (an attribute list that is not words, a missing configuration file) is logged as an error, still without raising (P4f). Mockbot gets a `vlm` mock (unknown unless a test sets answers) and the `get_image` / `detect_person_3d` mocks it lacks. |
 | 37h | Any VLM is a configuration change (the model in `llm_model_server.yaml` or `LLAMA_SERVER_ROS_MODEL`, the job's profile in `llm_client.yaml`); the same prompts for every model. Claude through the `claude_code` backend, which learns to send images (the CLI's streaming JSON input); an API key stays optional. At a competition local is the default for perception (no network needed, about 0.5 s); Claude is a switch when the network is good and its answers are clearly better (latency, the seat's usage limits and the plan's terms to weigh). |
-| 37i | Crops on the robot: a person by the box of the pose keypoints of `detect_person_3d` plus a margin, from the same frame; an object by ED's image of its last measurement (`get_entity_info`, after fixing its `uuid=` / `id` bug); furniture by its map box projected into the camera image (`image_geometry`, tf), and when that fails (mostly out of view, behind the camera, no tf or camera info, a wrong map shape) the whole frame after looking at it, the statement naming the furniture. |
+| 37i | Pictures on the robot (P4f, replaces the first version): a person or an object by ED's picture of its last measurement (`get_entity_info`: the image, where the entity is in it, and when it was taken), used while it is recent (`vlm.yaml` `picture.max_age`) and cut with the evaluated views (37j); otherwise, and for furniture, the current rectified camera image with its own camera info and the entity's shape projected into it (`image_geometry.PinholeCameraModel`, tf). A question about an entity the part cannot show (out of view, behind the camera, no shape, no transform) is `unknown`: the first version asked about the whole frame instead, which could turn a guess into a failed step (review D1). A subject smaller than `min_subject_side` pixels is `unknown` without asking. |
 | 37j | The view is a parameter of every call: `crop` (the box with a small margin), `context` (the box about twice as large) or `marked` (the whole frame with the subject's box drawn); scene questions use the whole frame without a subject (they can name what the detector missed, without a location). The evaluation measures every view; each use gets its default from the numbers. Research: crops help small subjects, causally ([MLLMs know where to look, ICLR 2025](https://arxiv.org/abs/2502.17422); [Vision-OPD](https://www.alphaxiv.org/abs/2605.18740)); crops lose the context relative attributes need ([Visual Funnel, CVPR 2026](https://arxiv.org/abs/2512.10362); [2505.13233](https://arxiv.org/abs/2505.13233)); a robot needs the answer bound to one entity, which industry does with points and boxes on the whole frame ([Gemini Robotics-ER](https://ai.google.dev/gemini-api/docs/robotics-spatial)). |
-| 37k | `describe` answers every person attribute (gesture, pose, colour, garment), general-purpose even where it is not used yet. Who answers an attribute when HERO matches a person is a **source** per attribute: `people_recognition`, `vlm` or `both` (they must agree; a disagreement is unknown), set per robot in its `skills.yaml`, first values from the evaluation. Each source is a class behind one abstract interface, so either can be removed later without touching the matching. First user: garment (unchecked today) in `find`. |
-| 37l | The `open` fact gets its check in the fact checker (P4c), tested with the mock and in simulation; an action declares it only once S lets ask-for-help or an open action carry it. The receptionist's guest description comes later, as challenge work. |
-| 37m | The evaluation: photos stay out of git (the person's consent is for the paper); `expected_vlm_answers.yaml` next to them, only for scoring these photos (subjects' boxes, accepted values, statements with expected answers, yes and no balanced). Photos scaled to the robot's resolution (long side 640) before anything else, one full-size run as reference; crops cut with the robot's own functions; two reports: robot-realistic (boxes from the robot's YOLO and pose network: what HERO would see and miss today) and the VLM alone (boxes from the expected answers). Scores: per attribute accuracy, balanced accuracy for check, `unknown` reported apart as declined; latency and tokens per request with `llm_measure.py`'s functions, for us only. Models: Qwen3.5 4B and 9B, Qwen3-VL 4B, Gemma 4 E4B, the 0.8B stand-in, Claude as reference; accuracy from this machine, latency from HERO2. A kept manual tool in action_server's `scripts/` (needs a model and the photos, not CI). |
+| 37k | `describe` answers every person attribute (gesture, pose, colour, garment), general-purpose even where it is not used yet. Who answers an attribute when HERO matches a person is a **source** per attribute: `people_recognition` or `vlm`, set per robot in its `skills.yaml`, first values from the evaluation. Each source is a class behind one abstract interface, registered by name; at start every configured attribute is checked (an unknown name, or a source that cannot judge its attribute, stops the server). (P4f, the user's Q1: `both`, two sources that must agree, was dropped as needless complexity.) First user: garment (unchecked before) in `find`. |
+| 37l | The `open` fact gets its check in the fact checker (P4c): the robot looks at the entity, then asks robot.vlm "is the <name> open?", the name from `spoken_name` (the one naming function); an entity the world model lacks or cannot name, or one the part cannot show, is `unknown` (P4f). The look and the question share the `effect-check` time limit. Tested with the mock; in simulation judged on the impuls fridge (a closed box: false), the closet's open shelves not judged. An action declares it only once S lets ask-for-help or an open action carry it. The receptionist's guest description comes later, as challenge work. |
+| 37m | The evaluation: photos stay out of git (the person's consent is for the paper); `expected_vlm_answers.yaml` next to them, only for scoring these photos (subjects' boxes, accepted values, closed questions with expected answers, yes and no balanced). Photos scaled to the robot's resolution (long side 640) before anything else, one full-size run as reference; pictures cut with the robot's own functions, prompts and settings (the bringup's, 37f), so what is evaluated is what the robot runs; two reports: robot-realistic (boxes from the robot's YOLO and pose network: what HERO would see and miss today) and the VLM alone (boxes from the expected answers). Scores: per attribute accuracy, balanced accuracy for check, `unknown` reported apart as declined; latency and tokens per request with `llm_measure.py`'s functions, for us only. Models: Qwen3.5 4B and 9B, Qwen3-VL 4B, Gemma 4 E4B, the 0.8B stand-in, Claude as reference; accuracy from this machine, latency from HERO2. A kept manual tool in action_server's `scripts/`, `vlm_photo_eval.py` (needs a model and the photos, not CI: the manual model tools end in `_eval.py`, P4f). |
 | 37n | The comparison with the existing networks on the photos (colour extractor on the robot's shirt region, yolo26m through the detector label map, people_recognition's 3D tag rules applied to 2D keypoints as an approximation, no garment baseline): a benchmark in action_server's `scripts/` with the networks imported inside the script only (action_server does not depend on torch). The lasting comparison runs on the robot and in simulation: people_recognition and the VLM asked about the same frame. |
 | 37o | Tests: CI tests of the module with a fake model, complete over every attribute, answer kind, view and failure path; the full suites of every package touched (regression); the simulation (P4d) on objects, furniture and the `human` model, scored against Gazebo's truth counting only what is visible. Every increment ends with an explicit check of the architecture (dependencies, one interface per swappable part, removable later, scalable to new attributes, models and robots) and of names and docstrings. |
 | 37p | The paper (TDP 2027): the drawn "VLM" box becomes a strip of three real crops (person, an unknown object from the table, the cabinet) with the model's short answers and one line of accuracy per model; no latencies in the paper. |
@@ -702,11 +702,52 @@ P4's tools are a perception service used by skills and fact checks; they are off
 
 | # | Decision |
 |---|---|
-| 37q | **ED keeps each person's image** (replaces 37i's person crop). FindPeople gives the frame to ED (`ed.detect_people`), which kept only the 3D person, so no box reached the robot. The ED people plugin now adds a measurement to every person it inserts: the camera image, with a mask over the box of the person's pose keypoints. `get_entity_info` then returns the person's crop (`measurement_image_unmasked`) exactly as it returns an object's. The VLM part has one path for people and objects, and needs no message change. In simulation the dummy people node has no keypoints, so it gives a box projected from the person's position (P4d). |
+| 37q | **ED keeps each person's image** (replaces 37i's person crop). FindPeople gives the frame to ED (`ed.detect_people`), which kept only the 3D person, so no box reached the robot. The ED people plugin now adds a measurement to every person it inserts: the camera image, with a mask over the box of the person's pose keypoints, only those people_recognition trusts (its own probability threshold; P4f). `get_entity_info` then returns the person's picture and where the person is in it, exactly as for an object. The plugin replaces the unknown people at every detection (P4f: they piled up). In simulation the dummy people node gives each person the box around them, projected from the person model's pose (P4d, P4f). |
 | 37r | **First version: ask about everyone.** FindPeople describes every person it sees with every attribute whose source is the VLM, before filtering. It does not use the networks' answers as a pre-filter: they are the weak part (vlm-evaluation.md), and the VLM should not depend on them. This is slow with a local model (about 5-10 s per person on Qwen3.5-4B, development laptop), so it is a known limitation to improve (KNOWN_ISSUES.md). The person *detector* and its keypoints are still the VLM's input: they decide who is seen and where the crop is. |
-| 37s | **HERO starts with every person attribute from the VLM.** In skills.yaml: gesture, pose, clothing_color and garment all `vlm`. It is configuration only, so the sim test (P4d) and the robot session measure the VLM itself; a source goes back to `people_recognition` or `both` by changing one line. |
+| 37s | **HERO starts with every person attribute from the VLM.** In skills.yaml: gesture, pose, clothing_color and garment all `vlm`. It is configuration only, so the sim test (P4d) and the robot session measure the VLM itself; an attribute goes back to `people_recognition` by changing one line (garment cannot: the pipeline does not see it). |
+
+### P4f as built (2026-12-06)
+
+P4f fixed the user's 28 review comments and the findings of a full review by four independent reviewers, area by
+area, each reviewed by the user. The decisions above (37c, 37f, 37g, 37i, 37k, 37l, 37m, 37q, 37s) say the design as
+it is now; the sections below are what was built first.
+
+- **Configuration in the bringup** (rule of the user): the VLM's prompts are .md files and its picture settings
+  YAML in `hero_bringup/parameters/llm/` (`vlm_describe.md`, `vlm_check.md`, `vlm_views.md`, `vlm.yaml`). llm_client
+  has the shared loading (`config.llm_config_file`, `prompt_loader`: `load_prompt`, `prompt_parts`, `render_prompt`);
+  `robot_skills.vlm.load_vlm_config` checks every template when the robot loads it. The evaluation tools read the same
+  files.
+- **The library** (`robot_skills.vlm`): one module per tool (`describe_tool`, `check_tool`, with `DescribeResult`,
+  `CheckResult` and `*_answer_schema`); check takes a closed question; a subject's place is a
+  `sensor_msgs/RegionOfInterest`; the views are a table of cuts, padded past the image edge so the subject stays in
+  the middle; a subject below `min_subject_side` is unknown without asking; projection is ROS's
+  `image_geometry.PinholeCameraModel` (our own pinhole code removed); describe refuses value lists that are not words.
+- **The part** (`robot.vlm`): describe cuts ED's recent picture of the entity (GetEntityInfo now also answers where
+  the entity is in it and when it was taken, `WHOLE_IMAGE` asks for the whole picture), else the current rectified
+  image with the projected shape (`perception.get_rgb_image_and_info`, a fresh frame with its own camera info); check
+  uses the current image, and an entity it cannot show is unknown. It never raises.
+- **Attribute sources and FindPeople:** `both` dropped; a registry of sources, checked at start; one list of what the
+  people pipeline judges; FindPeople finds a confirmed fit first, takes someone partly checked only after the whole
+  sweep (looking there again), and fails when nothing about anyone could be told; the room filter runs before asking.
+  Every action that finds people words what it could not check the same way (`actions/util/unchecked.py`).
+- **Facts:** `(open x)` asks "is the x open?"; one naming function `spoken_name` (robot_smach_states) for facts, find
+  and hand-over: the type or id only when the environment knows the name, else unknown; the look reuses
+  `look_at_segmentation_area`; effect checks within the `effect-check` time limit; action_server's doctests run in CI.
+- **ED people plugin:** the unknown people of the previous detection are replaced at the next one (they piled up);
+  only keypoints people_recognition trusts make a person's picture (evaluated on the four person photos); a warning
+  when a person gets no picture; `boxMask` in `person_image` with gtests.
+- **Simulated people:** one source of truth, the person model's entry in the world's `objects_sdf.yaml` (`person:`
+  posture, tags, shirt colours); the dummy recognition takes the model's pose from Gazebo and the box around the
+  person with ROS's camera model; `people.yaml` is gone.
+- **Test tools:** the manual model tools end in `_eval.py`; the photo evaluation re-judges old runs without crashing
+  and records any error per request; the simulation test judges every answer, has an exit code and a judged `open`
+  case (the fridge).
+- **Left:** asking everyone is slow (KNOWN_ISSUES.md #27) and a failed search that could check nothing reporting it
+  (area 10); the reruns in simulation and on the photos (area 11).
 
 ### P4d as built (2026-12-03)
+
+_Changed in P4f (above): `people.yaml` is gone (the person model's entry in `objects_sdf.yaml`), the sim test judges every answer._
 
 - **Simulated people have a picture.** The dummy people recognition (`people_recognition_3d`) gives each person the
   corners of the box around them, from the floor to the head (`sim_people.person_image_box`, tested), so
@@ -738,6 +779,8 @@ P4's tools are a perception service used by skills and fact checks; they are off
 
 ### P4c as built (2026-12-03)
 
+_Changed in P4f (above): the table is `VLM_QUESTIONS`, the fact asks a question, `spoken_name` names the entity, an entity that cannot be shown is unknown._
+
 - **`(open ?entity)`** has its check in `action_server/facts.py`. The robot looks at the middle of the entity's
   shape, then asks robot.vlm "the <entity> is open" (the entity's box shown with its surroundings, or the whole image
   when ED lacks it).
@@ -754,6 +797,8 @@ P4's tools are a perception service used by skills and fact checks; they are off
   no VLM, and a step judged by the fact. The simulation test is part of P4d, with the furniture.
 
 ### P4b as built (2026-12-03)
+
+_Changed in P4f (above): no `both` / `AgreeingSources`, no whole-image fallback, `DescribeResult`, `person_matches` removed, only trusted keypoints._
 
 - **ED keeps each person's image (37q).** `ed_people_recognition`'s plugin adds a measurement to every person it
   inserts: the camera image, masked by the box of the person's keypoints (`personImageBox`: all keypoints, 10%
@@ -789,6 +834,8 @@ P4's tools are a perception service used by skills and fact checks; they are off
   KNOWN_ISSUES.md #27.
 
 ### P4a as built (2026-12-03)
+
+_Changed in P4f (above): `prompts.py` and `tools.py` are gone (prompts in the bringup, one module per tool)._
 
 - **Library:** `robot_skills.vlm`. `describe` and `check` take the model as a `job`. The module has the answers
   (`answers.py`: JSON schemas, lenient reading), the views (`views.py`: crop, context, marked, whole; small pictures

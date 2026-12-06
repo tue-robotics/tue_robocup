@@ -19,9 +19,12 @@ To read a commit: `git show <hash>` in the repo; one file: `git show <hash> -- <
 | P4b | llm_client `b383a0b`, ed_people_recognition `075ae15`, hero_description `141126f`, action_server `7cf022b`, tue_robocup `5e9572a61` | No |
 | P4c | action_server `6690f55`, tue_robocup `1346b6641` | No |
 | P4d | people_recognition `3a83c0e`, hero_bringup `3c087c6`, tue_robocup (docs, this commit: `git log --grep LLM-P4d`); the sim test lives in the sim-validation skill (not in a repo) | No |
-| P4f | Fixes from the full review of 2026-12-03 (section "P4f" below); waiting for the user's answers to Q1-Q4 | Not built |
+| P4f | Fixes of the user's comments and the full review, areas 0-11 (section "P4f as built" below) | Areas 0-8 reviewed per area |
 
 Terms: GLOSSARY.md **Describe**, **Check**, **Attribute source**.
+
+The sections P4a-P4d name the files as they were committed then; P4f renamed some (`prompts.py` and `tools.py`
+became `describe_tool.py` / `check_tool.py` with prompts in the bringup, `vlm_photo_test.py` became `vlm_photo_eval.py`).
 
 ---
 
@@ -395,101 +398,28 @@ python3 ~/.claude/skills/sim-validation/scripts/vlm_sim_test.py \
 
 ---
 
-## P4f: fixes from the full review (proposed 2026-12-03, waiting for the user)
+## P4f as built (2026-12-06)
 
-**Every finding, unedited, is in P4F_REVIEW_FINDINGS.md: that file is the work list.** This section is the summary.
+The user's 28 comments and the four reviewers' findings (all in P4F_REVIEW_FINDINGS.md, with the progress log per
+area), fixed area by area; each area was reviewed by the user before its commit. What the design is now:
+LLM_PLANNING_DISCUSSION.md "P4f as built" and the decisions 37c, 37f, 37g, 37i, 37k, 37l, 37m, 37q, 37s.
 
-Four independent reviewers read all of P4 on 2026-12-03 (the VLM part and library; attribute sources and FindPeople;
-the people image in ED and the simulated people; the `open` fact and the test tools). Every finding below was checked
-in the code. All test suites pass; these are what they miss.
+| Area | What | Commits |
+|---|---|---|
+| 0 | Tests pinning the behaviour P4f reuses or changes; ED forgets unknown people at the next detection (the leak) | action_server `003065b`; tue_robocup `5e6876876`, `930847491`; ed_people_recognition `a572b01` |
+| 1 | Prompts and picture settings in the bringup; llm_client's prompt loader | llm_client `4860e99`; hero_bringup `7b8427a`; tue_robocup `9bd2618d5`; action_server `416da3e` |
+| 2 | The library: one module per tool, check takes a question, ROS's region and camera model, padded views | tue_robocup `8b5342f2b`; hero_bringup `bef9686`; action_server `dc945f3` |
+| 3 | The part: ED's recent picture (where and when), a fresh camera image, never raises | ed_gui_server `9434d6a`; tue_robocup `28446d0c8`; hero_bringup `ead4c0b`; llm_client `8ba1db6` |
+| 4 | Attribute sources (no `both`, registry, checked at start); FindPeople ranks who surely fits | tue_robocup `91ad3d495`; hero_description `47920eb`; action_server `a17cb27` |
+| 5 | Facts: a question, `spoken_name`, unknown when it cannot be checked, a time limit; `Shape.has_volume` | tue_robocup `bd0107081`; ed_python `a7f8cc6`; action_server `85975df` |
+| 6 | Only trusted keypoints make a person's picture; `boxMask` tested; a warning without picture | people_recognition `5c063be`; ed_people_recognition `f4fbd09`; tue_robocup `8363c4fb5` |
+| 7 | Simulated people from the world's person models, with ROS's camera model; `people.yaml` gone | people_recognition `689c8a5`; hero_bringup `f61ffad`; robot_launch_files `d246115`; tue_robocup `822ef720c` |
+| 8 | Manual model tools `*_eval.py`; the photo evaluation re-judges and records every error; the sim test judges every answer | action_server `9593798`; hero_bringup `7a791bb`; llama_server_ros `4e2af4a`; llm_client `ba67f52`; tue_robocup `fb6851ea4` |
+| 9 | Docs and skills: glossary, decisions, known issues #31, this section, the dev skill | tue_robocup (this commit) |
+| 10 | Asking everyone is slow (#27); a failed search that could check nothing says so | to discuss |
+| 11 | Verification: all suites and gtests, the sim test and the photo evaluation rerun | to do |
 
-### Bugs
-
-1. **ED never removes unknown people** (ed_people_recognition `people_recognition_plugin.cpp`, from 2019, made worse
-   by P4b): `setType(id, "unknown_person")` then `setType(id, "person")` overwrite one map entry, so no entity has the
-   type `unknown_person` and the removal never fires. Every person stays, now with a camera image (about 2 MB), and
-   each look adds a new copy, so the VLM is asked twice about the same person. Fix: `setType(person)` +
-   `addType(unknown_person)`; a test on an `ed::WorldModel`.
-2. **robot.vlm can raise into a skill** (`robot_skills/vlm_part.py`): only the model call is guarded. An entity with an
-   empty shape (`Shape()`, rooms, waypoints) raises `NotImplementedError` in `_entity_box`; an unexpected image encoding
-   raises `CvBridgeError`; `_is_person`, `get_entity_info` and `get_rgb_depth_caminfo` are unguarded. A box under one
-   pixel (`projection.project_box` checks the area before rounding) gives UNKNOWN instead of the whole image. Fix: guard
-   the whole of describe and check; "no usable shape" = not a RightPrism or an empty hull; `project_box` None for an
-   empty rounded box.
-3. **Stale camera frame** (`perception.get_rgb_depth_caminfo`): on a timeout it returns the previous call's images, so
-   check can ask about a frame from before the head turned; it needs the depth camera (an RGB-only robot cannot check)
-   and projects with the depth camera's K. Fix: a perception method for a fresh RGB image with its own camera info.
-4. **The `open` fact can judge the wrong thing** (action_server `facts.py`): when ED lacks the entity, or the look
-   fails, or the box is not in view, it asks about the whole image and a "no" fails the step (a test asserts this). The
-   prompt's subject is "the object"/"the furniture" (no `subject=` passed; impuls furniture has an empty type). A door
-   (`entry_door`, type `waypoint`) is "the waypoint", an untyped object its UUID. `_look_at` looks at the pose origin,
-   not the hull's centre, and needs a head. Fix: UNKNOWN unless the entity's box was shown; one naming function with
-   an allowlist of known names, else the id without `-N`, never a UUID; pass the subject; look at the hull centre;
-   no head -> no look.
-5. **FindPeople prefers a person it could not check over one that fits** (`find_people_in_room.py`): unchecked counts
-   as fitting and the nearest is taken at the first look with any candidate. With the model server down, "find the
-   waving person" returns the nearest person as found. (Decision Q2.)
-6. **FindPeople asks the VLM about people outside the room** (judged before the room check) and again on every look
-   (no reuse per person within a search); a slow search can end as a step timeout instead of not found.
-7. **The find result hides attributes no source can judge** (action_server `find.py`, `_not_checked_sentence`): spoken
-   at the start, never in the result message the planner gets.
-8. **`both` is looser than one source** (`AgreeingSources.combine`): people pipeline "no" + VLM unknown = unchecked, so
-   the person is kept. (Decision Q1.)
-9. **Configuration checks** (`person_attribute_sources`): `garment: people_recognition` or `both` is accepted and the
-   garment is never judged; a value that is not a word raises TypeError instead of ValueError.
-10. **describe accepts wrong value lists** (`vlm/tools.py`): a string gives the values r, e, d; an empty list or one
-    containing `other`/`unknown` is sent as is. And caller errors become a model failure ("unknown"), not an error log.
-11. **Simulated people** (people_recognition dummy node, `sim_people.py`): a person above or below the image is clamped
-    to an 8-px strip at the border (no vertical field of view check); people given in the camera frame (`~people`) get a
-    picture of the background; the box is clamped with the depth image's size; lying people get a 1.8 m square
-    footprint. The Gazebo person model is not static and drifts (0.27 m seen).
-12. **The sim test can pass without judging** (`vlm_sim_test.py`): a find counts as correct when none of its
-    attributes were checked; a failed check counts as declined; `(open)` is never judged; no exit code; the object list
-    comes from ROBOT_ENV, not the scenario.
-13. **Small:** `vlm_photo_test.py --report` raises KeyError when the expected answers gain an attribute an old run lacks;
-    `llm_logs.RospyHandler.emit` has no error handling and `forward_llm_client_logs` overrides a DEBUG level.
-
-### Test gaps
-
-- The camera transform with a moved camera (today the tf fake is the identity and the entity is already in the camera
-  frame), the box itself, the stamp of the lookup.
-- ED plugin: the optical-frame flip, `toRgbdImage`, `boxMask` on sizes not divisible by 4, unknown-person removal.
-- The dummy node's box filling, a tilted camera, a person outside the vertical view.
-- Passing `unchecked_attributes_designator` through FindFirstPerson / FindPersonInRoom and `find._configure`.
-- FindPeople with a room and attributes; VlmSource with `other`, a different case, meanings reaching describe.
-- facts: a failed look, an entity behind the camera, a robot without a head, the subject passed, waypoint/room/UUID
-  names. `entity_name`'s doctest never runs in CI (`catkin_add_nosetests` runs no doctests).
-
-### Generality and design
-
-- A new source (e.g. face recognition) needs edits in several places: `make_sources` hard-codes three names and `both`
-  is always the people pipeline + the VLM. (Decision Q4.)
-- The attributes the people pipeline can judge are written three times; one constant.
-- `person_matches` and the attribute path of `filter_people` have no caller left besides tests: remove, one path.
-- The picture describe sends is not the evaluated crop: ED's image has a 20-px border (people: the plugin's 10% plus
-  20 px) and is JPEG-encoded twice. Describe works only from ED's last picture, so furniture cannot be described and the
-  picture may be old. (Decision Q3.)
-- 37g says the VLM part reports itself not operational when the model is unavailable; not built.
-- The VLM check after a step is not counted in the step's time limit, and a cancel waits for it.
-- People pictures from one keypoint (16 px) or low-confidence keypoints: to set a minimum (box size or keypoint count),
-  checked on real images in the robot session.
-- `views.MIN_LONG_SIDE = 448` is a model setting fixed in the library.
-
-### Questions for the user (recommendation: yes to each)
-
-- **Q1, `both`:** count only the sources that could tell: all known verdicts equal -> that verdict; yes against no ->
-  unknown; none known -> unknown.
-- **Q2, FindPeople without a confirmed fit:** confirmed fits first, nearest first; a look with only unchecked people
-  does not end the search; after the whole sweep the best unchecked person is taken and the result says what was not
-  checked.
-- **Q3, describe's picture:** robot_skills cuts the crop with the evaluated margins (`views.CROP`) from ED's image
-  without border when it is recent, else from the entity's box projected into a fresh camera frame (furniture too).
-- **Q4, source configuration:** a registry name -> how to make the source; a setting may list sources that must agree
-  (`pose: [people_recognition, vlm]`); `both` stays as a shorthand.
-
-Then: fix everything above with a regression test each (shown failing without the fix), rerun the sim test, update
-this section with what was built, and start P4e. Open question to the user: commit P4d first as `[LLM-P4d]`, or
-everything in P4f.
+The sim test (sim-validation skill) and the skills are not in a repo.
 
 ---
 
