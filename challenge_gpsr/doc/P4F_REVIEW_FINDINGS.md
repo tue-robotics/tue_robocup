@@ -524,3 +524,246 @@ Tests ran green one file at a time: test_facts 26, test_outcomes 37, test_recipe
   photos drop out in `rejudge`; exit code 1 on failures; the YAML expected values are real booleans.
 - `llm_measure` uses `vlm.check`/`describe` on the vlm job; its test checks both prompts and the job routing.
 - Sim test placement: tilt and tolerance checks and the localization wait raise instead of passing silently.
+
+---
+
+## The user's review (P4e comments, 2026-12-06), with the proposed action
+
+The user's comments per increment (shortened, their numbers), Claude's answer in short, and the proposed action. Order
+agreed: the user's comments first, then Q1-Q4, then the reviewers' findings above. Status: answered, waiting for the
+user's agreement on the actions.
+
+### P4a
+
+1. `Description` vs `CheckResult` naming. -> Rename to `DescribeResult` and `CheckResult` (tool name + Result).
+2. `check_schema` reads as "check the schema". -> `describe_answer_schema`, `check_answer_schema`.
+3. Hard-coded view parameters, edge cases? -> Yes: box at the image edge (context not centred, A6), tiny boxes
+   enlarged to 448 (C4), MIN_LONG_SIDE/JPEG are model settings (A15). Action: model settings into the vlm job
+   configuration; geometric ones stay constants, documented with the evaluation that set them; context padded so the
+   subject stays centred; minimum subject size.
+4. views.py: explain, smarter? -> Explained. Proposal: a table of views (view -> how its box is made + its "where"
+   sentence) instead of the if-chain; grow_box and scale_box become one `expand_box(box, scale, min_margin)`; keep
+   clip/cut/enlarge/encode (each one job).
+5. Prompts in Python. -> Agree: instructions and question templates into .md files (package data of robot_skills, like
+   the planner's task_planner.md in the bringup), loaded by prompts.py with placeholders.
+6. tools.py in robot_skills? -> Explained the layering (part = robot-facing, vlm/ = ROS-free library shared with the
+   photo evaluation, 37m). Proposal: organise vlm/ per tool: `describe.py` (describe, DescribeResult, its schema and
+   reader), `check.py` (same for check), `views.py`, `projection.py`, prompts as .md; drop the name "tools".
+7. Explain the views in views.py. -> Per-view docstrings: what it shows, when to use it, what the evaluation measured.
+8. "check takes a statement": a command asks a question. -> check takes a closed (yes/no) question ("is the cabinet
+   open?"), as the design and the paper say ("closed question"); VLM_STATEMENTS become questions; parameter `question`.
+
+### P4b
+
+9. What are attributes, sources, can_judge? -> Explained; glossary and docstrings to say it plainly.
+10. Asking everyone is the bottleneck? -> Yes (#27). P4f: room/distance filter before asking (B4), one judgement per
+    person per search, ED's duplicate people fixed (C1). Faster schemes (stop at the first fit, one request per image)
+    stay #27, to measure.
+11. Mockbot? -> Explained (one fake robot class, parts are mocks, answers only where a test sets them). No action.
+12. Both target_link_libraries needed? -> Yes: each target links what it uses itself. No action.
+13a. gtest convention and CI. -> Matches the siblings (ed_sensor_integration, geolib2, tue_config). CI runs every test
+    CMake registers (gtests, nosetests on test/, catkin_lint, rostests); not the scripts/ tools nor the sim tests.
+    Proposal: rename the manual model tools so they do not look like tests (`*_eval.py`), and make CI run action_server's
+    doctests (D7).
+13b. get_entity_info `id=uuid`. -> The service field is `id`; `uuid=` raised before sending (not caught) and the log
+    printed the builtin `id`. No action.
+14. projection.py: for what, accurate, tested? -> For entities with a shape in ED (furniture, segmented objects) in
+    the current frame; conservative box of the 8 corners, pinhole without distortion; tested by doctests, a weak part
+    test (A12) and the sim closet checks. Action: real transform test (A12).
+15. Camera generic? -> The model is any pinhole CameraInfo; the dependency on the depth camera and its K is the
+    problem (A4). Action: fresh RGB image with its own CameraInfo.
+16. Vlm part pattern. -> Explained (part = where pictures come from, never raises; library = the questions). Keep;
+    document as the pattern for model-backed parts in tue-ros-dev.
+17. person_matches sentence unclear. -> person_matches and the attribute path of filter_people are removed (B7);
+    the module docstring says plainly who decides (attribute_sources).
+18. No garment in people_recognition_verdict. -> The people pipeline has no garment classifier. Action: one constant
+    PEOPLE_RECOGNITION_ATTRIBUTES (B6).
+19. "as far as the people pipeline can tell" repeated. -> Wording; cleaned with 17.
+20. attribute_sources calls robot.vlm.describe? -> Yes: states call robot parts, the normal layering. No action.
+21. "(the garment has no source)" unclear. -> Rewrite: "garment is not in sources, so it stays unchecked".
+22. Examples in person_attribute_sources, make_sources, judge_attributes docstrings. -> Add.
+23. judge_people: before and why. -> Before: filter_people + person_matches (people pipeline, yes/no only). Now one
+    Judgement per person (fits + unchecked) for the report and the ranking (Q2). Remove the old path.
+24. _not_checked_sentence in find? -> The judging gives the complete unchecked list (it already includes attributes
+    without a source); the action only turns it into words, with one shared helper in action_server for every action
+    that finds people; fixes B3.
+
+### P4c
+
+25. Why a fact? -> A fact is a post-condition checked after a step (did "please open the dishwasher" work?), with check
+    as its judge; answering "is the door open?" would be an action calling robot.vlm.check directly. check and describe
+    are tools; the fact is one user of check. No action declares `open` until S. To confirm with the user: keep it.
+26. entity_name: exists elsewhere? -> Several namings exist (find._found_name, hand_over._object_name, the Vlm part's
+    subject, anchors). Action: one function in robot_smach_states.util.entity_descriptions (it knows the object list),
+    allowlist naming (D3), used by facts, the Vlm part, find and hand_over.
+27. _look_at in facts. -> Duplicates LookAtEntity / look_at_segmentation_area. Action: one `look_at_entity(robot,
+    entity, timeout) -> bool` in robot_smach_states.perception (shape centre, waits, False without a head or when not
+    arrived), used by LookAtEntity and facts (D1, D8).
+
+### P4d
+
+28. The people_recognition change and the duplicated truth (people.yaml vs objects_sdf.yaml). -> Explained (the dummy
+    gives a keypoint box so ED keeps a picture). Proposal for one source of truth: the person's look is a property of
+    the Gazebo model (a description file next to the model), the world file places the model, and the dummy reads the
+    people models' live poses from Gazebo and their look from the model; people.yaml stays only for people without a
+    model (tests). Fixes C3 (drift) too.
+
+### Q1-Q4, the user's answers (questions back) and the revised proposals
+
+- Q1 `both`: the user leans to dropping it. -> Proposal: drop `both` (AgreeingSources, parts/combine); one source per
+  attribute; a combining source can be added later as one more AttributeSource.
+- Q2: what is "confirmed", example of an unchecked person? -> Explained; decision pending.
+- Q3: what now, what diff? -> Explained; revised proposal: ED's GetEntityInfo also returns the measurement's box and
+  stamp; robot_skills cuts the picture itself with views (as evaluated); a fresh camera frame + projected box when ED
+  has no recent picture (furniture). Decision pending.
+- Q4: what diff, why? -> With Q1 dropped: a registry name -> source factory; validation by can_judge at start.
+  Decision pending.
+
+### Decisions of 2026-12-06 (the user)
+
+- All proposals for comments 1-28 agreed. Q1: drop `both`. Q2 yes: confirmed fits first; after the whole sweep the
+  nearest unchecked person when some attribute could be checked, "not found" when nothing at all could be checked.
+  Q3 yes, including ED's GetEntityInfo returning the measurement's box and stamp (ed_gui_server_msgs). Q4 yes
+  (registry, can_judge at start).
+- **Rule (the user): every configurable value lives in the robot's bringup, in YAML; LLM/VLM prompts as .md next to
+  them (hero_bringup/parameters/llm/, like task_planner.md).** Code takes values as arguments and fails clearly when
+  the file is missing; the evaluation tools read the same files. Comment 5 (prompts) and comment 3 (view settings)
+  follow it.
+- Comment 10 / #27 (asking everyone is slow): moved to the end of P4f, to discuss first with the user's information on
+  how others solve it.
+- Comment 14 follow-up: projection reuses ROS image_geometry.PinholeCameraModel (already used by people_recognizer_3d
+  and all C++ perception) instead of our own pinhole math; the dummy's person_image_points too.
+- Comment 15 follow-up: robot.vlm takes a fresh rectified colour image with its own camera info (HERO:
+  rgb/image_rect_color + rgb/camera_info), no depth; project3dToPixel (P matrix) matches the rectified image.
+- Not started: implementation waits until the user's follow-up questions are cleared.
+
+---
+
+## P4f work list (proposed 2026-12-06, to confirm by the user)
+
+IDs: U = the user's comments (above), Q = Q1-Q4, A/B/C/D = the reviewers' findings. Each item gets a regression test
+that fails without its fix. Commits `[LLM-P4f]` per repo and area; the user's items and the reviewers' fixes in
+separate commits where they do not touch the same lines.
+
+### 0. Impact check and regression tests first (before any change, green on the old code)
+
+What P4f changes that other code uses, and who uses it (grepped 2026-12-06):
+
+| Change | Users | Protection |
+|---|---|---|
+| ED people plugin removes unknown people at the next detection (C1; the 2019 intent, never worked) | FindPeople (2 detections per look), SetPoseFirstFoundPersonToEntity -> UpdateDestEntityPoseWithSrcEntity (needs the person in ED right after the find), CheckSeatEmpty / PeopleInSeatDesignator (counts person entities near a seat; used by no challenge: the receptionist's FindEmptySeat uses CheckVolumeEmpty, i.e. segmentation), guidance operator check, WaitForPersonInFront, entity_from_operator_pose | C++ test of the contract on an ed::WorldModel (unknown people of the last detection stay, earlier ones go, named people stay); the contract in the plugin's and world_model_ed.detect_people's docs; sim check of GPSR find/guide. Decided 2026-12-06: fix it, in its own commit. |
+| ed_gui_server_msgs GetEntityInfo response gets the measurement's box and stamp (Q3); fields added, none changed | ed_gui_server (server), robot_skills world_model_ed (vlm_part, challenge_manipulation pdf.py), ed_sensor_integration tools/segment_and_show.cpp | Old fields unchanged (test_world_model_ed, a gui server test for both old and new fields); rebuild every user; ed_gui_server gets branch feature/llm and goes into checkout_llm_branches.sh |
+| Perception: a fresh rectified colour image with its own camera info | new method; `get_rgb_depth_caminfo` (15 users) is NOT changed | Its stale-frame-on-timeout behaviour logged in KNOWN_ISSUES for its users |
+| One `look_at_entity` (U27) | LookAtEntity (perception.py, test_perception), look_at_segmentation_area (world_model.py, take_out_the_garbage pick_up.py), facts | Characterisation tests of LookAtEntity and look_at_segmentation_area before; their behaviour (LookAtEntity tracks the entity's frame) stays unless the user decides otherwise |
+| One entity naming function (U26) | facts, robot.vlm subject, action_server find (`_found_name`) and hand_over (`_object_name`), 9 call sites | test_outcomes' sentences before and after |
+| FindPeople ranking and room filter (Q2, B1, B4) | only with `attributes` (GPSR find); other challenges never pass attributes | Their existing tests; a test that FindPeople without attributes is unchanged |
+| Removing person_matches and filter_people's attribute path (U17, B7) | tests only | — |
+
+### 1. Configuration and prompts (U3, U5, the bringup rule)
+
+- `hero_bringup/parameters/llm/vlm_describe.md`, `vlm_check.md` (instructions and question templates);
+  `vlm.yaml` (view settings: margins, context scale, minimum subject size); image size and JPEG quality in the vlm job
+  of `llm_client.yaml` (A15).
+- robot_skills loads them (clear error when missing, like action_server.llm.knowledge); vlm_photo_test and llm_measure
+  read the same files; CI tests pass their own values.
+
+### 2. The VLM library (U1, U2, U4, U6, U7, U8, U14; A3, A6, A7, A8)
+
+- Per tool: `describe.py` (describe, DescribeResult, describe_answer_schema, its reader), `check.py` (check,
+  CheckResult, check_answer_schema, its reader), `views.py`, `projection.py`; no `tools.py`, no prompts in Python.
+- check takes a closed yes/no question (parameter `question`).
+- views: a table of views instead of the if-chain; one `expand_box`; context padded so the subject stays centred;
+  a minimum subject size (below it: UNKNOWN); a docstring per view (what, when, what the evaluation measured).
+- projection: `image_geometry.PinholeCameraModel` for the projection; ours keeps the corners and the visibility rules;
+  an empty rounded box is None (A3).
+- describe validates the value lists (A7).
+
+### 3. The robot part robot.vlm (U15, U16, Q3; A1, A2, A4, A5, A8, A9, A10, A11, A12, A13, A14)
+
+- Never raises: the whole of describe and check guarded; Shape() or an empty hull = no box (A1, A2); caller errors
+  logged as errors with their own failure text (A8).
+- A fresh rectified colour image with its own camera info, stamped after the request, nothing on timeout; topic names
+  from the robot's configuration; image size = camera info size checked (A4, U15).
+- Q3: ED's GetEntityInfo returns the measurement's box and stamp (ed_gui_server_msgs + gui server); robot.vlm cuts the
+  picture itself with views (as evaluated, A10); a fresh frame + projected box when ED has no recent picture
+  (furniture, A11).
+- Subject named by the shared naming function (A5, U26). `operational` false while the model is unavailable (A9).
+- Tests: a moved and rotated camera with the resulting box (A12), every gap of A13; llm_logs emit and level (A14);
+  llm_client claude_code gaps (A13).
+
+### 4. Attribute sources and FindPeople (U9, U17-U24, Q1, Q2, Q4; B1-B8)
+
+- Q1: `both` dropped (AgreeingSources, parts/combine); one source per attribute.
+- Q4: a registry name -> source factory; at start every configured attribute is checked with can_judge, values must be
+  source names (B5).
+- One constant of what the people pipeline judges (B6, U18); person_matches and filter_people's attribute path removed
+  (B7, U17, U19); module docstrings say plainly who decides; examples in person_attribute_sources, make_sources,
+  judge_attributes (U22); U21 rewritten.
+- Q2: confirmed fits first, nearest first; the whole sweep before an unchecked person is taken; "not found" when
+  nothing at all could be checked (B1).
+- Room and distance filter before asking; one judgement per person per search (B4).
+- The judging's complete unchecked list reaches the result; one shared helper in action_server turns it into words for
+  every action that finds people (U24, B3).
+- Tests of B8.
+
+### 5. Facts (U25, U26, U27; D1, D2, D3, D6, D7, D8, D11)
+
+- `open` as a question ("is the {0} open?"); UNKNOWN unless the entity's box was shown after the look (D1).
+- One naming function in robot_smach_states.util.entity_descriptions (type when it is a known name, else the id
+  without -N, never a UUID) for facts, robot.vlm, find, hand_over (D2, D3, U26).
+- One `look_at_entity(robot, entity, timeout) -> bool` in robot_smach_states.perception (shape centre, waits, False
+  without a head or when not arrived), used by facts (D8, U27).
+- Effect checks inside a time budget (D6). Tests of D7; CI runs action_server's doctests. Docs fixed (D11).
+
+### 6. ED people plugin (C1, C4, C7, C9)
+
+- setType(person) + addType(unknown_person), with the contract test of 0 (C1).
+- A picture only from enough keypoints above people_recognition's probability threshold and a minimum box size, both
+  from configuration (C4).
+- A warning when a person gets no picture; the stamp in GetEntityInfo (C7, with Q3).
+- boxMask and the optical-frame flip into person_image.cpp with gtests (C9).
+
+### 7. Simulated people (U28; C2, C3, C5, C6, C8)
+
+- One source of truth: a person's look in a file next to their Gazebo model, the world places the model, the dummy
+  reads the people models' live poses from Gazebo; people.yaml only for people without a model (C3).
+- The dummy projects with PinholeCameraModel (U14), checks the vertical field of view, intersects the unclamped box
+  with the image, uses the RGB image's size (C2, C6); no picture for `~people` given in the camera frame (C5); lying
+  people oriented by a yaw (C8). Tests of C9.
+
+### 8. Test tools (U13a; D4, D5, D9, D10)
+
+- vlm_sim_test: a find is right only when its attributes were checked; failed checks and facts counted as failed;
+  unmatched entities counted; a judged `open` case; exit code; the object list from the scenario; FindPeople settings
+  from the scenario (D4, D5, D9).
+- vlm_photo_test: rejudge without KeyError, every request's exception caught, tests of the full-size scaling (D10).
+- The manual model tools renamed so they do not look like CI tests (`*_eval.py`) (U13a).
+
+### 9. Docs and skills
+
+- GLOSSARY (attribute, source, describe, check as a closed question); decisions 37g, 37i, 37k, 37l, 37m, 37q updated;
+  P4_REVIEW "P4f as built"; KNOWN_ISSUES (get_rgb_depth_caminfo stale frames for its other users).
+- tue-ros-dev: the pattern for model-backed parts (part = where the input comes from, never raises; library = the
+  model's questions, evaluated offline).
+
+### 10. Last: asking everyone is slow (#27, U10)
+
+To discuss with the user's information on how others solve it, then design.
+
+### 11. Verification
+
+All suites (robot_skills, robot_smach_states, action_server, llm_client, people_recognition), the gtests (ED people
+plugin, gui server), catkin_lint; the sim test rerun (both sources, the open case); the photo evaluation rerun for check
+(the prompt becomes a question) and for describe with the robot's crop.
+
+### Progress
+
+- 2026-12-06, step 0 (reviewed by the user, committed): tests pinning the old behaviour, green on the old code:
+  robot_smach_states test_world_model.py TestLookAtSegmentationArea (3), test_find_people_sources.py
+  TestFindPeopleWithoutAttributes (4, shared setup PeopleInView); action_server test_outcomes.py TestNamesInSentences
+  (2). Still in step 0, done at the start of their steps: GetEntityInfo's old fields (step 3: the image cut moves into
+  a testable function first) and LookAtEntity (already tested in test_perception.py).
+- 2026-12-06, the ED leak fix (C1, its own commit): ed_people_recognition people_in_world.h/.cpp
+  (addPerson, removeUnknownPeople), the plugin uses them, gtest test_people_in_world (red on the old typing, green
+  now), catkin_lint clean; the package's small library renamed ed_people_recognition_person_image -> _people (it now holds
+  both); robot_skills world_model_ed.detect_people docstring states the rule. Reviewed by the user and committed.

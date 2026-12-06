@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+
 import PyKDL as kdl
 import rospy
 
@@ -8,7 +10,7 @@ from ed.volume import BoxVolume
 
 from robot_skills import Mockbot
 from robot_skills.classification_result import ClassificationResult
-from robot_smach_states.world_model.world_model import SegmentObjects
+from robot_smach_states.world_model.world_model import SegmentObjects, look_at_segmentation_area
 import robot_smach_states.util.designators as ds
 
 
@@ -105,6 +107,37 @@ class TestSegmentObjects(unittest.TestCase):
             0,
             "Writeable designator was not written to empty when nothing was detected"
         )
+
+
+class TestLookAtSegmentationArea(unittest.TestCase):
+    """How look_at_segmentation_area aims the head (pinned before P4f reuses it for the facts)"""
+
+    def setUp(self):
+        self.robot = Mockbot()
+        shelf = BoxVolume(kdl.Vector(0.2, -0.4, 0.8), kdl.Vector(0.6, 0.4, 1.2))
+        pose = kdl.Frame(kdl.Rotation.RPY(0, 0, 1.5708), kdl.Vector(2, 1, 0))  # turned a quarter to the left
+        self.cabinet = Entity("cabinet", "cabinet", "map", pose, SimpleNamespace(z_max=1.5), {"shelf": shelf}, [],
+                              rospy.Time(5))
+
+    def looked_at(self):
+        """Where the head was last aimed: [x, y, z], the frame, and the call's keyword arguments"""
+        (point,), kwargs = self.robot.head.look_at_point.call_args
+        xyz = [round(v, 3) for v in (point.vector.x(), point.vector.y(), point.vector.z())]
+        return xyz, point.header.frame_id, kwargs
+
+    def test_a_volume_is_looked_at_in_the_middle_of_its_bottom(self):
+        look_at_segmentation_area(self.robot, self.cabinet, "shelf")
+        self.assertEqual(([2.0, 1.4, 0.8], "map", {"timeout": 0}), self.looked_at())
+        self.robot.head.wait_for_motion_done.assert_called_once_with()
+
+    def test_without_a_volume_the_top_above_the_entity_origin(self):
+        look_at_segmentation_area(self.robot, self.cabinet)
+        self.assertEqual(([2.0, 1.0, 1.5], "map", {"timeout": 0}), self.looked_at())
+        self.robot.head.wait_for_motion_done.assert_called_once_with()
+
+    def test_an_unknown_volume_is_the_top(self):
+        look_at_segmentation_area(self.robot, self.cabinet, "drawer")
+        self.assertEqual([2.0, 1.0, 1.5], self.looked_at()[0])
 
 
 if __name__ == '__main__':
