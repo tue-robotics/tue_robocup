@@ -72,7 +72,8 @@ class Vlm(RobotPart):
         """
         The attributes of a person or object, from ED's recent picture of it, else from the current camera image.
 
-        Example: describe(person, {"garment": ["jacket", "shirt"]}, PERSON_ATTRIBUTE_MEANINGS) -> DescribeResult(garment=jacket)
+        Example: describe(person, {"garment": ["jacket", "shirt"]}, PERSON_ATTRIBUTE_MEANINGS)
+            -> DescribeResult(garment=jacket)
 
         :param entity: ed Entity
         :param attributes: dict attribute -> its values (person_attributes_to_describe(),

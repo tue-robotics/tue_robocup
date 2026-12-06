@@ -2,8 +2,8 @@ import unittest
 from types import SimpleNamespace
 
 from robot_smach_states.util.entity_descriptions import COLOURS, NO_GESTURE, PERSON_ATTRIBUTES, \
-    OBJECT_ATTRIBUTE_MEANINGS, PERSON_ATTRIBUTE_MEANINGS, description_satisfies, entity_matches, \
-    object_attributes_to_describe, person_attributes_to_describe, person_matches
+    OBJECT_ATTRIBUTE_MEANINGS, PEOPLE_RECOGNITION_ATTRIBUTES, PERSON_ATTRIBUTE_MEANINGS, description_satisfies, \
+    entity_matches, object_attributes_to_describe, people_recognition_verdict, person_attributes_to_describe
 
 KNOWLEDGE = SimpleNamespace(get_object_category={"coke": "drink", "water": "drink", "apple": "food"}.get)
 
@@ -82,40 +82,43 @@ def props(tags=(), posture="", shirt_colors=()):
     return SimpleNamespace(tags=list(tags), posture=posture, shirt_colors=list(shirt_colors))
 
 
-class TestPersonMatches(unittest.TestCase):
+class TestPeopleRecognitionVerdict(unittest.TestCase):
+    """How the people pipeline's tags, posture and shirt colours judge one attribute value: True, False or None"""
+
+    def verdict(self, properties, name, value):
+        return people_recognition_verdict(properties, name, value)
+
     def test_every_gesture(self):
         expected = {"waving": ["LWaving"], "raising_left_arm": ["LWaving"], "raising_right_arm": ["RWaving"],
                     "pointing_left": ["LPointing", "PointingLeft"], "pointing_right": ["PointingRight"]}
         self.assertEqual(set(PERSON_ATTRIBUTES["gesture"]), set(expected))
         for gesture, tags in expected.items():
-            self.assertEqual((True, []), person_matches(props(tags), {"gesture": gesture}), gesture)
-            self.assertEqual((False, []), person_matches(props(["RNotHolding"]), {"gesture": gesture}), gesture)
+            self.assertTrue(self.verdict(props(tags), "gesture", gesture), gesture)
+            self.assertFalse(self.verdict(props(["RNotHolding"]), "gesture", gesture), gesture)
 
     def test_raising_one_arm_is_not_the_other(self):
-        self.assertFalse(person_matches(props(["LWaving"]), {"gesture": "raising_right_arm"})[0])
+        self.assertFalse(self.verdict(props(["LWaving"]), "gesture", "raising_right_arm"))
 
     def test_pose_from_the_posture_or_the_tags(self):
-        self.assertTrue(person_matches(props(posture="standing"), {"pose": "standing"})[0])
-        self.assertFalse(person_matches(props(posture="sitting"), {"pose": "standing"})[0])
-        self.assertTrue(person_matches(props(["RLaying"]), {"pose": "lying"})[0])  # no posture measured
+        self.assertTrue(self.verdict(props(posture="standing"), "pose", "standing"))
+        self.assertFalse(self.verdict(props(posture="sitting"), "pose", "standing"))
+        self.assertTrue(self.verdict(props(["RLaying"]), "pose", "lying"))  # no posture measured
 
-    def test_standing_without_a_posture_is_unchecked(self):
-        self.assertEqual((True, ["pose"]), person_matches(props(), {"pose": "standing"}))
+    def test_standing_without_a_posture_cannot_be_told(self):
+        self.assertIsNone(self.verdict(props(), "pose", "standing"))
 
     def test_clothing_color(self):
-        self.assertTrue(person_matches(props(shirt_colors=["Red", "black"]), {"clothing_color": "red"})[0])
-        self.assertTrue(person_matches(props(shirt_colors=["grey"]), {"clothing_color": "gray"})[0])
-        self.assertFalse(person_matches(props(shirt_colors=["blue"]), {"clothing_color": "red"})[0])
+        self.assertTrue(self.verdict(props(shirt_colors=["Red", "black"]), "clothing_color", "red"))
+        self.assertTrue(self.verdict(props(shirt_colors=["grey"]), "clothing_color", "gray"))
+        self.assertFalse(self.verdict(props(shirt_colors=["blue"]), "clothing_color", "red"))
 
-    def test_garment_is_unchecked(self):
-        self.assertEqual((True, ["garment"]), person_matches(props(), {"garment": "jacket"}))
+    def test_a_garment_cannot_be_told(self):
+        self.assertNotIn("garment", PEOPLE_RECOGNITION_ATTRIBUTES)
+        self.assertIsNone(self.verdict(props(), "garment", "jacket"))
 
     def test_a_person_without_properties_does_not_fit(self):
-        self.assertEqual((False, []), person_matches(None, {"gesture": "waving"}))
-        self.assertEqual((True, ["garment"]), person_matches(None, {"garment": "jacket"}))
-
-    def test_none_values_are_ignored(self):
-        self.assertEqual((True, []), person_matches(props(), {"gesture": None, "pose": None}))
+        self.assertFalse(self.verdict(None, "gesture", "waving"))
+        self.assertIsNone(self.verdict(None, "garment", "jacket"))
 
 
 if __name__ == "__main__":

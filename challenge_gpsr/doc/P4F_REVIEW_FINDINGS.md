@@ -834,3 +834,22 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
   - llm_logs: a broken record never raises, a level someone set is kept (A14); llm_client: tests of a streamed answer
     (structured output preferred, cut off at max_tokens) (A13).
   - Left for area 5: the subject's name from the shared naming function (A5).
+- 2026-12-06, area 4 (attribute sources and FindPeople; reviewed by the user and committed; the user accepted "nothing
+  told" over the whole search and the cache moved to #27):
+  - attribute_sources: `both` dropped (AgreeingSources, parts, combine; Q1); SOURCES, a registry name -> factory (Q4);
+    person_attribute_sources stops at start for a source that cannot judge its attribute (garment:
+    people_recognition), a value that is not a word, an unknown name or attribute (B5); examples in every docstring
+    (U21, U22). entity_descriptions: PEOPLE_RECOGNITION_ATTRIBUTES, the one list of what the pipeline judges (B6,
+    U18); person_matches removed (U17, U19); filter_people keeps only the properties (B7).
+  - FindPeople: the search split into _people_in_view (look, distance, properties, room: the room before asking, B4),
+    _judged (confirmed / partly checked / whether anything was told) and _found (fewest unchecked, then nearest); Q2:
+    a confirmed fit ends the search, someone partly checked only after the whole search and a look there again (the
+    earlier detection's people are gone from ED), nothing told of anyone -> failed (B1). Not done: one judgement per
+    person per search (B4's second half): with the leak fix every detection gives unknown people new ids, so the same
+    person cannot be known again without tracking; moved to #27 with the speed question.
+  - action_server: actions/util/unchecked.py (cannot_check_sentence, not_checked_sentence) for every action that finds
+    people (U24); find's result has every unchecked attribute, HERO says only what it did not say before (B3).
+  - hero_description skills.yaml comment and the perception comment without `both`.
+  - Tests: the attribute sources (16, with the VlmSource gaps of B8), FindPeople (Q2, the room, the pass-through of the
+    unchecked designator), the people pipeline's verdicts (entity_descriptions), the find sentences; Q2 and B3 shown
+    to catch a regression. Docs (GLOSSARY "Attribute source", 37k) follow in area 9.

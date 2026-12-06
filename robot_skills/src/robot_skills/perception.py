@@ -76,9 +76,9 @@ class Perception(RobotPart):
 
         self._robot_base_frame_id = robot_base_frame_id if robot_base_frame_id else f"{robot_name}/base_link"
 
-        #: Who judges each person attribute when people are matched to a description: attribute -> "people_recognition",
-        #: "vlm" or "both" (skills.yaml, person_attribute_sources); robot_smach_states.util.attribute_sources fills in
-        #: the default for attributes not listed
+        #: Who judges each person attribute when people are matched to a description: attribute -> "people_recognition"
+        #: or "vlm" (skills.yaml, person_attribute_sources); robot_smach_states.util.attribute_sources fills in the
+        #: default for attributes not listed
         self.person_attribute_sources = self.load_param("skills/person_attribute_sources", {})
 
     def _image_cb(self, image):

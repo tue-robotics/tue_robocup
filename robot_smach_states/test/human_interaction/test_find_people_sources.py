@@ -18,6 +18,7 @@ from pykdl_ros import FrameStamped
 
 from robot_skills.mockbot import Mockbot
 from robot_smach_states.human_interaction.find_people_in_room import FindPeople
+from robot_smach_states.human_interaction.find_person_in_room import FindPersonInRoom
 from robot_smach_states.util.designators import VariableDesignator
 
 
@@ -43,20 +44,34 @@ class PeopleInView(unittest.TestCase):
 
 
 class TestFindPeopleWithTheVlm(PeopleInView):
-    def find(self, attributes):
+    def find(self, attributes, **kwargs):
         found = VariableDesignator(resolve_type=[Entity])
         unchecked = VariableDesignator({}, resolve_type=dict)
         state = FindPeople(self.robot, found_people_designator=found.writeable, nearest=True, attributes=attributes,
-                           unchecked_attributes_designator=unchecked.writeable)  # fmt: skip
+                           unchecked_attributes_designator=unchecked.writeable, look_steps=2, **kwargs)  # fmt: skip
         return state.execute(), [p.uuid for p in found.resolve() or []], unchecked.resolve()
 
-    def test_who_fits_or_cannot_be_told_remains_nearest_first_with_what_was_not_checked(self):
+    def described(self):
+        return sorted(c[0][0].uuid for c in self.robot.vlm.describe.call_args_list)
+
+    def test_a_confirmed_fit_wins_over_a_nearer_person_who_could_not_be_told(self):
         self.robot.vlm.descriptions = {"anna": {"garment": "jacket"}, "bob": {"garment": "sweater"}}  # carl: unknown
         outcome, found, unchecked = self.find({"garment": "jacket"})
-        self.assertEqual(("found", ["carl", "anna"]), (outcome, found))
-        self.assertEqual({"carl": ["garment"], "anna": []}, unchecked)
-        described = sorted(c[0][0].uuid for c in self.robot.vlm.describe.call_args_list)
-        self.assertEqual(["anna", "bob", "carl"], described)  # everyone was asked (37r)
+        self.assertEqual(("found", ["anna"]), (outcome, found))  # B1: carl is nearer, but anna surely fits
+        self.assertEqual({"anna": []}, unchecked)
+        self.assertEqual(["anna", "bob", "carl"], self.described())  # everyone was asked (37r)
+        self.assertEqual(1, self.robot.head.look_at_point.call_count)  # found at the first look
+
+    def test_someone_who_might_fit_only_after_the_whole_search_and_a_second_look(self):
+        self.robot.vlm.descriptions = {"bob": {"garment": "sweater"}}  # anna and carl: unknown
+        outcome, found, unchecked = self.find({"garment": "jacket"})
+        self.assertEqual(("found", ["carl", "anna"]), (outcome, found))  # nearest first
+        self.assertEqual({"carl": ["garment"], "anna": ["garment"]}, unchecked)
+        self.assertEqual(3, self.robot.head.look_at_point.call_count)  # both looks, then the look again
+
+    def test_nothing_of_anyone_told_is_not_found(self):
+        outcome, found, _ = self.find({"garment": "jacket"})  # the model answers unknown for everyone
+        self.assertEqual(("failed", []), (outcome, found))
 
     def test_an_attribute_without_a_source_is_unchecked_for_everyone(self):
         self.robot.perception.person_attribute_sources = {}  # the people pipeline only: no garment
@@ -64,6 +79,33 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.assertEqual(("found", ["bob", "carl", "anna"]), (outcome, found))
         self.assertEqual({"bob": ["garment"], "carl": ["garment"], "anna": ["garment"]}, unchecked)
         self.robot.vlm.describe.assert_not_called()
+
+    def test_people_outside_the_room_are_not_asked_about(self):
+        self.robot.vlm.descriptions = {"anna": {"garment": "jacket"}, "carl": {"garment": "jacket"}}
+        room = Entity("kitchen", "room", "map", kdl.Frame(), None, {"in": BoxVolume(kdl.Vector(1.5, -1, -1),
+                      kdl.Vector(5, 1, 3))}, [], rospy.Time(0))  # fmt: skip
+        outcome, found, _ = self.find({"garment": "jacket"}, query_entity_designator=VariableDesignator(room))
+        self.assertEqual(("found", ["carl", "anna"]), (outcome, found))
+        self.assertEqual(["anna", "carl"], self.described())  # B4: bob, in the next room, was not asked
+
+
+class TestPassingTheUncheckedAttributesOn(unittest.TestCase):
+    def test_find_person_in_room_hands_the_designator_to_the_search(self):
+        # B8: the find action reads the unchecked attributes through FindPersonInRoom and FindFirstPerson
+        unchecked = VariableDesignator({}, resolve_type=dict)
+        found = VariableDesignator(resolve_type=Entity)
+        machine = FindPersonInRoom(Mockbot(), "kitchen", "someone", found_entity_designator=found.writeable,
+                                   attributes={"gesture": "waving"},
+                                   unchecked_attributes_designator=unchecked.writeable)  # fmt: skip
+
+        def searches(state):
+            if isinstance(state, FindPeople):
+                return [state]
+            return [found for child in getattr(state, "get_children", dict)().values() for found in searches(child)]
+
+        (search,) = searches(machine)
+        self.assertIs(unchecked.writeable, search._unchecked_attributes_designator)
+        self.assertEqual({"gesture": "waving"}, search._attributes)
 
 
 class TestFindPeopleWithoutAttributes(PeopleInView):

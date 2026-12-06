@@ -10,9 +10,9 @@ There are three rules, so that every action decides "does this fit" the same way
 - description_satisfies: while the task is set up, before anything is seen, does the object that an earlier step
   will hold fit what a later step asks for? Used by pick-up, hand-over and place to decide whether they still need
   to fetch the object.
-- person_matches: does a seen person fit the attributes of a description ("the waving person"), as far as the people
-  pipeline can tell (people_recognition_verdict)? FindPeople asks each attribute's configured source instead
-  (robot_smach_states.util.attribute_sources), of which the people pipeline is one.
+- people_recognition_verdict: does a seen person fit one attribute value of a description ("waving"), judged from the
+  people pipeline's tags, posture and shirt colours? It is the people_recognition source of
+  robot_smach_states.util.attribute_sources, which decides per attribute who judges a person.
 
 Example, "find a drink on the dinner table and give it to me", with the object list saying coke is a drink:
 
@@ -222,11 +222,15 @@ def _lower_set(values):
     return {str(v).lower() for v in (values or [])}
 
 
+#: The attributes the people pipeline can judge: it has no garment classifier, only shirt colours
+PEOPLE_RECOGNITION_ATTRIBUTES = ("gesture", "pose", "clothing_color")
+
+
 def people_recognition_verdict(person_properties, name, value):
     """
-    Whether a person fits one attribute value, as far as the people pipeline (people_recognition) can tell: True,
-    False, or None when it cannot tell (a garment, which it does not see; a pose when no posture was measured). The
-    people_recognition attribute source (robot_smach_states.util.attribute_sources) is this function.
+    Whether a person fits one attribute value, judged from the people pipeline's tags, posture and shirt colours: True,
+    False, or None when it cannot tell (an attribute not in PEOPLE_RECOGNITION_ATTRIBUTES; a pose when no posture was
+    measured).
 
     >>> from types import SimpleNamespace
     >>> waving = SimpleNamespace(tags=['RWaving'], posture='sitting', shirt_colors=['grey', 'blue'])
@@ -241,7 +245,7 @@ def people_recognition_verdict(person_properties, name, value):
     :return: True, False or None
     """
     value = str(value).lower()
-    if name not in ("gesture", "pose", "clothing_color"):
+    if name not in PEOPLE_RECOGNITION_ATTRIBUTES:
         return None
     if person_properties is None:  # perception told nothing about them: do not take them for "the waving one"
         return False
@@ -256,35 +260,3 @@ def people_recognition_verdict(person_properties, name, value):
             return bool(tags & _POSE_TAGS[value])
         return None  # 'standing' needs a measured posture
     return bool(_lower_set(getattr(person_properties, "shirt_colors", None)) & _COLOR_NAMES.get(value, {value}))
-
-
-def person_matches(person_properties, attributes):
-    """
-    Whether a person fits the attributes of a description, as far as the people pipeline can tell
-    (people_recognition_verdict per attribute). An attribute it cannot tell is returned as unchecked and does not
-    reject the person; an attribute that is not a person attribute is unchecked too.
-
-    >>> from types import SimpleNamespace
-    >>> waving = SimpleNamespace(tags=['RWaving'], posture='sitting', shirt_colors=['grey', 'blue'])
-    >>> person_matches(waving, {'gesture': 'waving', 'clothing_color': 'gray'})
-    (True, [])
-    >>> person_matches(waving, {'gesture': 'raising_left_arm'})
-    (False, [])
-    >>> person_matches(waving, {'pose': 'sitting', 'garment': 'jacket'})
-    (True, ['garment'])
-
-    :param person_properties: see people_recognition_verdict
-    :param attributes: dict attribute -> value, see PERSON_ATTRIBUTES; None values are ignored
-    :return: (fits, unchecked): fits is False as soon as an attribute does not fit; unchecked lists the attributes
-        that could not be checked
-    """
-    unchecked = []
-    for name, value in (attributes or {}).items():
-        if value is None:
-            continue
-        verdict = people_recognition_verdict(person_properties, name, value) if name in PERSON_ATTRIBUTES else None
-        if verdict is None:
-            unchecked.append(name)
-        elif not verdict:
-            return False, unchecked
-    return True, unchecked

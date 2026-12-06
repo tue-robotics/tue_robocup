@@ -1,24 +1,18 @@
 """
-Tests of the attribute sources (LLM_PLANNING_DISCUSSION.md 37k, 37r, 37s): every source, how they combine, the robot's
-configuration, and FindPeople's filter with the VLM asking about everyone.
+Tests of the attribute sources (LLM_PLANNING_DISCUSSION.md 37k, 37r, 37s): every source, judging a person, and the
+robot's configuration with its checks at start.
 """
 
 import unittest
 from types import SimpleNamespace
 
-import mock
-
 from robot_skills import vlm
 from robot_skills.mockbot import Mockbot
-from robot_smach_states.human_interaction.find_people_in_room import filter_people
 from robot_smach_states.util.attribute_sources import (
-    BOTH,
     DOES_NOT_FIT,
     FITS,
-    PEOPLE_RECOGNITION,
+    SOURCES,
     UNCHECKED,
-    VLM,
-    AgreeingSources,
     AttributeSource,
     Judgement,
     PeopleRecognitionSource,
@@ -28,7 +22,13 @@ from robot_smach_states.util.attribute_sources import (
     person_attribute_sources,
     unjudgeable_attributes,
 )
-from robot_smach_states.util.entity_descriptions import PERSON_ATTRIBUTES, person_attributes_to_describe
+from robot_smach_states.util.entity_descriptions import (
+    PERSON_ATTRIBUTE_MEANINGS,
+    PERSON_ATTRIBUTES,
+    person_attributes_to_describe,
+)
+
+PEOPLE_RECOGNITION, VLM = PeopleRecognitionSource.name, VlmSource.name
 
 
 def person(uuid, tags=(), posture="", shirt_colors=()):
@@ -84,27 +84,20 @@ class TestVlmSource(unittest.TestCase):
     def test_unknown_or_a_failed_request_leaves_the_attribute_unchecked(self):
         self.assertEqual({"garment": UNCHECKED}, self.source.judge(person("not-set"), {"garment": "jacket"}))
 
+    def test_another_value_or_other_does_not_fit_and_case_does_not_matter(self):
+        self.robot.vlm.descriptions["p"] = {"garment": vlm.OTHER, "gesture": "waving"}
+        self.assertEqual({"garment": DOES_NOT_FIT, "gesture": FITS},
+                         self.source.judge(person("p"), {"garment": "jacket", "gesture": "Waving"}))  # fmt: skip
+
+    def test_the_meanings_reach_the_model(self):
+        VlmSource(self.robot, person_attributes_to_describe(), PERSON_ATTRIBUTE_MEANINGS).judge(
+            person("p"), {"garment": "jacket"}
+        )
+        self.assertEqual(PERSON_ATTRIBUTE_MEANINGS, self.robot.vlm.describe.call_args[1]["meanings"])
+
     def test_can_judge_every_attribute_of_its_vocabulary(self):
         self.assertTrue(all(self.source.can_judge(a) for a in PERSON_ATTRIBUTES))
         self.assertFalse(self.source.can_judge("hair_colour"))
-
-
-class TestAgreeingSources(unittest.TestCase):
-    def test_fits_or_not_only_when_all_agree(self):
-        both = AgreeingSources(
-            [
-                FixedSource({"a": FITS, "b": DOES_NOT_FIT, "c": FITS, "d": DOES_NOT_FIT}),
-                FixedSource({"a": FITS, "b": DOES_NOT_FIT, "c": DOES_NOT_FIT, "d": UNCHECKED}),
-            ]
-        )
-        self.assertEqual(
-            {"a": FITS, "b": DOES_NOT_FIT, "c": UNCHECKED, "d": UNCHECKED},
-            both.judge(person("p"), {"a": 1, "b": 1, "c": 1, "d": 1}),
-        )
-
-    def test_can_judge_only_what_every_source_can(self):
-        both = AgreeingSources([FixedSource({}, judgeable={"a", "b"}), FixedSource({}, judgeable={"a"})])
-        self.assertEqual([True, False], [both.can_judge("a"), both.can_judge("b")])
 
 
 class TestJudgeAttributes(unittest.TestCase):
@@ -140,6 +133,10 @@ class TestConfiguration(unittest.TestCase):
     def setUp(self):
         self.robot = Mockbot()
 
+    def configure(self, sources):
+        self.robot.perception.person_attribute_sources = sources
+        return person_attribute_sources(self.robot)
+
     def test_without_configuration_the_people_pipeline_and_no_garment(self):
         sources = person_attribute_sources(self.robot)
         self.assertEqual(
@@ -147,61 +144,40 @@ class TestConfiguration(unittest.TestCase):
             {a: s.name for a, s in sources.items()},
         )
 
-    def test_all_from_the_vlm_shares_one_source(self):
-        self.robot.perception.person_attribute_sources = {a: VLM for a in PERSON_ATTRIBUTES}
-        sources = person_attribute_sources(self.robot)
+    def test_attributes_with_the_same_source_share_it_one_request_per_person(self):
+        sources = self.configure({a: VLM for a in PERSON_ATTRIBUTES})
         self.assertEqual({VLM}, {s.name for s in sources.values()})
-        self.assertEqual(1, len({id(s) for s in sources.values()}))  # one request per person
-
-    def test_both_and_a_mix(self):
-        self.robot.perception.person_attribute_sources = {"pose": BOTH, "garment": VLM}
-        sources = person_attribute_sources(self.robot)
-        self.assertEqual(
-            {"gesture": PEOPLE_RECOGNITION, "pose": BOTH, "clothing_color": PEOPLE_RECOGNITION, "garment": VLM},
-            {a: s.name for a, s in sources.items()},
-        )
-
-    def test_a_wrong_configuration_is_an_error(self):
-        self.robot.perception.person_attribute_sources = {"garment": "clip"}
-        with self.assertRaisesRegex(ValueError, "Unknown attribute source 'clip'"):
-            person_attribute_sources(self.robot)
-        self.robot.perception.person_attribute_sources = {"hat": VLM}
-        with self.assertRaisesRegex(ValueError, "Not person attributes.*hat"):
-            person_attribute_sources(self.robot)
-
-    def test_every_named_source_can_be_made_sharing_its_parts(self):
-        made = make_sources(self.robot, {PEOPLE_RECOGNITION, VLM, BOTH})
-        self.assertEqual({PEOPLE_RECOGNITION, VLM, BOTH}, {name for name in made} & {s.name for s in made.values()})
-        self.assertEqual([id(made[PEOPLE_RECOGNITION]), id(made[VLM])], [id(p) for p in made[BOTH].parts()])
-
-    def test_the_vlm_on_a_robot_without_a_vlm_part_is_an_error(self):
-        robot = SimpleNamespace(robot_name="amigo", perception=SimpleNamespace(person_attribute_sources={"pose": BOTH}))
-        with self.assertRaisesRegex(ValueError, "needs a robot with a vlm part; amigo has none"):
-            person_attribute_sources(robot)
-
-    def test_mixing_vlm_and_both_asks_the_vlm_once_per_person(self):
-        self.robot.perception.person_attribute_sources = {"pose": BOTH, "garment": VLM, "gesture": VLM}
+        self.assertEqual(1, len({id(s) for s in sources.values()}))
         self.robot.vlm.descriptions["p"] = {"pose": "sitting", "garment": "jacket", "gesture": "waving"}
-        sitting = person("p", posture="sitting")
-        judgement = judge_attributes(sitting, {"pose": "sitting", "garment": "jacket", "gesture": "waving"},
-                                     person_attribute_sources(self.robot))  # fmt: skip
+        judgement = judge_attributes(person("p"), {"pose": "sitting", "garment": "jacket", "gesture": "waving"},
+                                     sources)  # fmt: skip
         self.assertEqual(Judgement(True, []), judgement)
         self.robot.vlm.describe.assert_called_once()
-        self.assertEqual({"pose", "garment", "gesture"}, set(self.robot.vlm.describe.call_args[0][1]))
 
+    def test_a_mix(self):
+        sources = self.configure({"garment": VLM})
+        self.assertEqual(
+            {"gesture": PEOPLE_RECOGNITION, "pose": PEOPLE_RECOGNITION, "clothing_color": PEOPLE_RECOGNITION,
+             "garment": VLM}, {a: s.name for a, s in sources.items()})  # fmt: skip
 
-class TestFilterPeopleWithTheVlm(unittest.TestCase):
-    def test_everyone_is_asked_and_only_who_fits_remains(self):
-        robot = Mockbot()
-        robot.perception.person_attribute_sources = {a: VLM for a in PERSON_ATTRIBUTES}
-        robot.vlm.descriptions = {"anna": {"garment": "jacket"}, "bob": {"garment": "sweater"}}
-        people = [person("anna"), person("bob"), person("carl")]  # carl: the VLM cannot tell
-        with mock.patch("rospy.loginfo"):
-            remaining = filter_people(people, attributes={"garment": "jacket"},
-                                      attribute_sources=person_attribute_sources(robot))  # fmt: skip
-        self.assertEqual(["anna", "carl"], [p.uuid for p in remaining])  # unchecked does not reject
-        self.assertEqual(["anna", "bob", "carl"], [c[0][0].uuid for c in robot.vlm.describe.call_args_list])
-        self.assertIsInstance(robot.vlm.describe(person("carl"), {"garment": ["jacket"]}), vlm.DescribeResult)
+    def test_a_wrong_configuration_stops_at_start(self):
+        for sources, said in [({"garment": "clip"}, "Unknown attribute source 'clip'"),
+                              ({"hat": VLM}, "Not person attributes.*hat"),
+                              ({"garment": PEOPLE_RECOGNITION}, "people_recognition cannot judge garment"),  # B5
+                              ({"pose": "both"}, "Unknown attribute source 'both'"),  # Q1: no longer a source
+                              ({"gesture": None}, "one source per attribute.*gesture"),  # B5: not a word
+                              ({"gesture": [VLM]}, "one source per attribute.*gesture")]:  # fmt: skip
+            with self.assertRaisesRegex(ValueError, said, msg=sources):
+                self.configure(sources)
+
+    def test_every_registered_source_can_be_made(self):
+        made = make_sources(self.robot, set(SOURCES))
+        self.assertEqual(set(SOURCES), {source.name for source in made.values()})
+
+    def test_the_vlm_on_a_robot_without_a_vlm_part_is_an_error(self):
+        robot = SimpleNamespace(robot_name="amigo", perception=SimpleNamespace(person_attribute_sources={"pose": VLM}))
+        with self.assertRaisesRegex(ValueError, "needs a robot with a vlm part; amigo has none"):
+            person_attribute_sources(robot)
 
 
 if __name__ == "__main__":

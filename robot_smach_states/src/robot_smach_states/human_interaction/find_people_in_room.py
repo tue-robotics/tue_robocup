@@ -17,9 +17,7 @@ from pykdl_ros import VectorStamped
 from robot_smach_states.designator_iterator import IterateDesignator
 from robot_smach_states.navigation.navigate_to_symbolic import NavigateToRoom
 from robot_smach_states.navigation.navigate_to_waypoint import NavigateToWaypoint
-from robot_smach_states.util.attribute_sources import PeopleRecognitionSource, judge_attributes, \
-    person_attribute_sources
-from robot_smach_states.util.entity_descriptions import PERSON_ATTRIBUTES
+from robot_smach_states.util.attribute_sources import judge_attributes, person_attribute_sources
 from robot_smach_states.world_model.world_model import UpdateDestEntityPoseWithSrcEntity
 
 
@@ -65,20 +63,16 @@ def check_person_property(person, prop_name, prop_value, strict=True, reverse=Fa
 
 
 # WARN: vibe coded. Covered by test/human_interaction/test_find_people_filter.py.
-def filter_people(people, properties=None, strict=True, reverse=False, attributes=None, attribute_sources=None):
+def filter_people(people, properties=None, strict=True, reverse=False):
     """
-    The people that have the properties and fit the attributes, as FindPeople selects them.
+    The people that have the properties of their person_properties, as FindPeople selects them.
 
     Example: filter_people(people, properties={'tags': ['LWaving', 'RWaving']}, strict=False) keeps the people waving
     with either arm (challenge restaurant); with reverse=True, the people who do not (challenge stickler_for_rules:
-    the people not holding a drink). attributes={'gesture': 'waving', 'pose': 'sitting'} keeps the people that fit
-    them, each attribute judged by its source (robot_smach_states.util.attribute_sources). Every person is judged:
-    the VLM is asked about everyone (37r), which takes a few seconds per person with a local model.
+    the people not holding a drink). The attributes of a description are judged by judge_people instead.
 
     :param people: person entities
     :param properties: dict property -> value(s) of the person_properties, see check_person_property
-    :param attributes: dict attribute -> value of a description, see PERSON_ATTRIBUTES
-    :param attribute_sources: dict attribute -> AttributeSource; default the people pipeline for every attribute
     :return: the remaining people
     """
     if properties:
@@ -89,13 +83,10 @@ def filter_people(people, properties=None, strict=True, reverse=False, attribute
             else:
                 people = found_people_temp
             rospy.loginfo("{} people remaining after {}={} check".format(len(people), k, v))
-    if attributes:
-        people = [person for person, judgement in judge_people(people, attributes, attribute_sources) if judgement.fits]
-        rospy.loginfo("{} people remaining after the attributes {}".format(len(people), attributes))
     return people
 
 
-def judge_people(people, attributes, attribute_sources=None):
+def judge_people(people, attributes, attribute_sources):
     """
     Every person judged against the attributes of a description, each attribute by its source; every person is asked
     about (37r).
@@ -105,12 +96,9 @@ def judge_people(people, attributes, attribute_sources=None):
 
     :param people: person entities
     :param attributes: dict attribute -> value of a description, see PERSON_ATTRIBUTES
-    :param attribute_sources: dict attribute -> AttributeSource; default the people pipeline for every attribute
+    :param attribute_sources: dict attribute -> AttributeSource (attribute_sources.person_attribute_sources)
     :return: list of (person, attribute_sources.Judgement), in the order of people
     """
-    if attribute_sources is None:
-        people_recognition = PeopleRecognitionSource()
-        attribute_sources = {name: people_recognition for name in PERSON_ATTRIBUTES}
     judged = []
     for person in people:
         judgement = judge_attributes(person, attributes, attribute_sources)
@@ -182,7 +170,10 @@ class FindPeople(smach.State):
             robot search
         :param look_steps: (int) (default: 8) How many steps does it take in that range
         :param attributes: (dict) (default: None) attributes of a description the people must fit, e.g.
-            {'gesture': 'waving'}
+            {'gesture': 'waving'}, each judged by its source; who does not fit is left out. The search ends at the
+            first look with someone of whom every attribute a source can judge was told (confirmed). Someone of whom
+            some could not be told is taken only when nobody was confirmed in the whole search, after looking there
+            again; and not when nothing of anyone could be told (the model could not answer at all).
         :param attribute_sources: (dict) (default: None) attribute -> AttributeSource that judges it; None for the
             robot's configured sources (robot_smach_states.util.attribute_sources.person_attribute_sources)
         :param unchecked_attributes_designator: (default: None) writeable designator of a dict, to which the search
@@ -257,96 +248,125 @@ class FindPeople(smach.State):
 
         i = 0
         attempts = 0
+        partly = None  # the look of the latest person who might fit: some attributes could not be told
+        anything_checked = False  # whether any attribute of anyone could be told: a model that answers
 
         while not rospy.is_shutdown() and attempts < self._attempts and (rospy.Time.now() - start_time).to_sec() < self._search_timeout:
             if self.preempt_requested():
                 return 'failed'
 
-            self._robot.head.look_at_point(head_goals[i])
+            head_goal = head_goals[i]
             i += 1
-
             if i == len(head_goals):
                 i = 0
                 attempts += 1
 
-            self._robot.head.wait_for_motion_done()
+            confirmed, partly_checked, checked = self._judged(self._people_in_view(head_goal))
+            anything_checked = anything_checked or checked
+            if confirmed:
+                return self._found(confirmed, person_label)
+            if partly_checked:
+                partly = head_goal
+            rospy.logwarn("Could not find people meeting the requirements")
 
-            found_people_ids = []
-            for _ in range(2):  # TODO: parametrize
-                self._image_data = self._robot.perception.get_rgb_depth_caminfo()
-                if self._image_data:
-                    success, found_ids = self._robot.ed.detect_people(*self._image_data)
-                else:
-                    rospy.logwarn("Could not get_rgb_depth_caminfo")
-                    success, found_ids = False, []
-                found_people_ids += found_ids
-
-            # Use only unique IDs in the odd case ED sees the same people twice
-            found_people = [self._robot.ed.get_entity(eid) for eid in set(found_people_ids)]
-
-            rospy.loginfo("Found {} people: {}".format(len(found_people), found_people))
-            found_people = [p for p in found_people if p]
-            rospy.loginfo("{} people remaining after None-check".format(len(found_people)))
-
-            robot_pose = self._robot.base.get_location()
-            found_people = [p for p in found_people if (p.pose.frame.p - robot_pose.frame.p).Norm() <= self._look_distance]
-
-            rospy.loginfo("{} people remaining after distance < {}-check".format(len(found_people), self._look_distance))
-
-            found_people = filter_people(found_people, self._properties, self._strict, self._reverse)
-            unchecked = {}
-            if self._attributes:
-                judged = judge_people(found_people, self._attributes, self._attribute_sources)
-                found_people = [person for person, judgement in judged if judgement.fits]
-                unchecked = {person.uuid: judgement.unchecked for person, judgement in judged}
-                rospy.loginfo("{} people remaining after the attributes {}".format(len(found_people),
-                                                                                  self._attributes))  # fmt: skip
-
-            result_people = []
-
-            if self._query_entity_designator:
-                query_entity = self._query_entity_designator.resolve()
-                if query_entity:
-                    result_people = [p for p in found_people if query_entity.in_volume(VectorStamped.from_framestamped(p.pose), 'in', padding=-0.15)]
-                    rospy.loginfo("{} result_people remaining after 'in'-'{}' check".format(len(result_people), query_entity.uuid))
-
-                    # If people not in query_entity then try if query_entity in people
-                    if not result_people:
-                        # This is for a future feature when object recognition
-                        # becomes more advanced
-                        try:
-                            result_people = [x for x in found_people if x.in_volume(VectorStamped.from_framestamped(query_entity.pose), 'in', padding=-0.05)]
-                            rospy.loginfo(
-                                "{} result_people remaining after 'in'-'{}' check".format(len(result_people), query_entity.uuid))
-
-                        except Exception:
-                            pass
-            else:
-                result_people = found_people
-
-            if result_people:
-                if self._nearest:
-                    result_people.sort(key=lambda e: (e.pose.frame.p - robot_pose.frame.p).Norm())
-                if person_label and \
-                    [x for x in result_people if self._check_person_property(x, "id", person_label)] \
-                    and self._speak:
-                    self._robot.speech.speak("I think I found {}.".format(person_label, block=False))
-                self._robot.head.close()
-
-                if self._found_people_designator:
-                    self._found_people_designator.write(result_people)
-                if self._unchecked_attributes_designator:
-                    self._unchecked_attributes_designator.write({p.uuid: unchecked.get(p.uuid, []) for p in result_people})
-
-                return 'found'
-            else:
-                rospy.logwarn("Could not find people meeting the requirements")
-                # rate.sleep()
+        if partly is not None and anything_checked:
+            # Q2: nobody fitted for certain in the whole search; look again where someone might (the people seen then
+            # are no longer in the world model: each detection replaces the unknown people of the one before)
+            confirmed, partly_checked, _ = self._judged(self._people_in_view(partly))
+            if confirmed or partly_checked:
+                return self._found(confirmed or partly_checked, person_label)
 
         rospy.logwarn("Exceeded trial or time limit")
         self._robot.head.close()
         rospy.sleep(2.0)
         return 'failed'
+
+    def _people_in_view(self, head_goal):
+        """The people the robot sees when it looks at head_goal: within the look distance, with the properties, in
+        the room (query_entity_designator) when one is given"""
+        self._robot.head.look_at_point(head_goal)
+        self._robot.head.wait_for_motion_done()
+
+        found_people_ids = []
+        for _ in range(2):  # TODO: parametrize
+            self._image_data = self._robot.perception.get_rgb_depth_caminfo()
+            if self._image_data:
+                success, found_ids = self._robot.ed.detect_people(*self._image_data)
+            else:
+                rospy.logwarn("Could not get_rgb_depth_caminfo")
+                success, found_ids = False, []
+            found_people_ids += found_ids
+
+        # Use only unique IDs in the odd case ED sees the same people twice
+        found_people = [self._robot.ed.get_entity(eid) for eid in set(found_people_ids)]
+        rospy.loginfo("Found {} people: {}".format(len(found_people), found_people))
+        found_people = [p for p in found_people if p]
+        rospy.loginfo("{} people remaining after None-check".format(len(found_people)))
+
+        robot_pose = self._robot.base.get_location()
+        found_people = [p for p in found_people if (p.pose.frame.p - robot_pose.frame.p).Norm() <= self._look_distance]
+        rospy.loginfo("{} people remaining after distance < {}-check".format(len(found_people), self._look_distance))
+
+        found_people = filter_people(found_people, self._properties, self._strict, self._reverse)
+
+        if not self._query_entity_designator:
+            return found_people
+        query_entity = self._query_entity_designator.resolve()
+        if not query_entity:
+            return []
+        in_room = [p for p in found_people
+                   if query_entity.in_volume(VectorStamped.from_framestamped(p.pose), 'in', padding=-0.15)]  # fmt: skip
+        rospy.loginfo("{} people remaining after 'in'-'{}' check".format(len(in_room), query_entity.uuid))
+        if not in_room:
+            # If people not in query_entity then try if query_entity in people
+            # This is for a future feature when object recognition becomes more advanced
+            try:
+                in_room = [x for x in found_people
+                           if x.in_volume(VectorStamped.from_framestamped(query_entity.pose), 'in', padding=-0.05)]
+            except Exception:
+                pass
+        return in_room
+
+    def _judged(self, people):
+        """
+        The people who fit the attributes, each with the attributes left unchecked, in two groups: confirmed (every
+        attribute a source can judge was told) and partly checked (some could not be told); and whether any attribute
+        of anyone could be told. Without attributes everyone is confirmed.
+
+        Example: "in a jacket": anna in a jacket, bob in a sweater, carl seated behind a table ->
+            ([(anna, [])], [(carl, ["garment"])], True)
+        """
+        if not self._attributes:
+            return [(person, []) for person in people], [], False
+        judgeable = {name for name, value in self._attributes.items()
+                     if value is not None and name in self._attribute_sources
+                     and self._attribute_sources[name].can_judge(name)}  # fmt: skip
+        confirmed, partly, checked = [], [], False
+        for person, judgement in judge_people(people, self._attributes, self._attribute_sources):
+            not_told = judgeable & set(judgement.unchecked)
+            checked = checked or len(not_told) < len(judgeable)
+            if judgement.fits:
+                (partly if not_told else confirmed).append((person, judgement.unchecked))
+        return confirmed, partly, checked
+
+    def _found(self, people, person_label):
+        """Write the people found, those with the fewest unchecked attributes first, then (nearest) the nearest"""
+        robot_pose = self._robot.base.get_location()
+        if self._nearest:
+            people.sort(key=lambda p: (len(p[1]), (p[0].pose.frame.p - robot_pose.frame.p).Norm()))
+        else:
+            people.sort(key=lambda p: len(p[1]))
+        result_people = [person for person, _ in people]
+        if person_label and [x for x in result_people if self._check_person_property(x, "id", person_label)] \
+                and self._speak:
+            self._robot.speech.speak("I think I found {}.".format(person_label, block=False))
+        self._robot.head.close()
+
+        if self._found_people_designator:
+            self._found_people_designator.write(result_people)
+        if self._unchecked_attributes_designator:
+            self._unchecked_attributes_designator.write({person.uuid: unchecked for person, unchecked in people})
+        return 'found'
 
     def _check_person_property(self, person, prop_name, prop_value):
         return check_person_property(person, prop_name, prop_value, self._strict, self._reverse)

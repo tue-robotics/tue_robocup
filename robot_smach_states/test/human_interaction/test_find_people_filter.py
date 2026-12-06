@@ -5,7 +5,9 @@ stickler_for_rules and restaurant now that the matching also serves the descript
 import unittest
 from types import SimpleNamespace
 
-from robot_smach_states.human_interaction.find_people_in_room import check_person_property, filter_people
+from robot_smach_states.human_interaction.find_people_in_room import check_person_property, filter_people, judge_people
+from robot_smach_states.util.attribute_sources import PeopleRecognitionSource
+from robot_smach_states.util.entity_descriptions import PEOPLE_RECOGNITION_ATTRIBUTES
 
 
 class Person(object):
@@ -82,25 +84,29 @@ class TestCheckPersonProperty(unittest.TestCase):
         self.assertFalse(check_person_property(WAVING_LEFT, "posture", None))
 
 
-class TestAttributes(unittest.TestCase):
+class TestAttributesByThePeoplePipeline(unittest.TestCase):
+    """The attributes of a description judged by the people pipeline's source, as FindPeople judges them"""
+
+    SOURCES = {name: PeopleRecognitionSource() for name in PEOPLE_RECOGNITION_ATTRIBUTES}
+
+    def fitting(self, attributes):
+        return uuids(p for p, judgement in judge_people(EVERYONE, attributes, self.SOURCES) if judgement.fits)
+
     def test_waving(self):
-        self.assertEqual(["waving-both", "waving-left", "waving-right"],
-                         uuids(filter_people(EVERYONE, attributes={"gesture": "waving"})))
+        self.assertEqual(["waving-both", "waving-left", "waving-right"], self.fitting({"gesture": "waving"}))
 
     def test_raising_the_left_arm(self):
-        self.assertEqual(["waving-both", "waving-left"],
-                         uuids(filter_people(EVERYONE, attributes={"gesture": "raising_left_arm"})))
+        self.assertEqual(["waving-both", "waving-left"], self.fitting({"gesture": "raising_left_arm"}))
 
     def test_pose_and_clothing_color(self):
-        self.assertEqual(["sitting-red"],
-                         uuids(filter_people(EVERYONE, attributes={"pose": "sitting", "clothing_color": "red"})))
+        self.assertEqual(["sitting-red"], self.fitting({"pose": "sitting", "clothing_color": "red"}))
 
-    def test_an_uncheckable_attribute_does_not_filter(self):
-        # Perception cannot see garments: only the gesture decides
+    def test_an_attribute_without_a_source_does_not_filter(self):
+        # The people pipeline cannot see garments: only the gesture decides
         self.assertEqual(["waving-both", "waving-left", "waving-right"],
-                         uuids(filter_people(EVERYONE, attributes={"gesture": "waving", "garment": "jacket"})))
+                         self.fitting({"gesture": "waving", "garment": "jacket"}))  # fmt: skip
 
-    def test_properties_and_attributes_together(self):
+    def test_properties_select_by_name(self):
         self.assertEqual(["anna"], uuids(filter_people([ANNA, WAVING_LEFT], {"id": "anna"})))
 
 
