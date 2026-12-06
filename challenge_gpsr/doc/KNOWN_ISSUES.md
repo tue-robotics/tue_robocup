@@ -418,3 +418,22 @@ searched), so none needed changing.
 Simulation commands for this person: "the person in a t-shirt", "the standing person in the kitchen", "the person in
 white"; a waving person needs a Gazebo model that waves. The model is not static and was found 0.27 m from its place
 after earlier runs.
+
+## 29. The optical-frame flip is written three times
+
+Found in the P4 review (2026-12-06). Turning a camera pose from the optical frame (z forward, y down) into geolib's
+convention is one line, `R * geo::Matrix3(1, 0, 0, 0, -1, 0, 0, 0, -1)`, written inline twice in rgbd_image_buffer
+(`image_buffer.cpp`) and once in ed_people_recognition's plugin, and not tested. It works; nothing behaves wrongly. The
+fix is one helper in geolib2 that all three use, with a test, which touches geolib2 and rgbd. Parked by the user: only
+the duplication, no change of behaviour.
+
+## 30. The keypoint threshold of a person's picture is not checked on people partly hidden
+
+Found in P4f (2026-12-06). People recognition passes on only the keypoints at or above its probability_threshold (0.2),
+so that a guessed hidden limb does not stretch a person's picture in ED. On the four person photos (fully in view) every
+keypoint was 0.66 or more, so the threshold removed nothing (vlm-evaluation.md "Which keypoints make a person's
+picture"). Still to check, with photos or robot frames of people behind a table or partly out of view: whether hidden
+limbs get probabilities below 0.2 (then they are dropped as intended) or between 0.2 and 0.5 (then the threshold is too
+low for the picture). The check: the person boxes from all keypoints and from the kept ones against the expected boxes,
+as in the table.
+

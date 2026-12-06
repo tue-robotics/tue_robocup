@@ -160,6 +160,25 @@ What it shows:
 - **The detector stays the bottleneck:** ED segmented no coke can, no bowl and no bottle, so they were never described
   (the checks about the whole image still saw the cans and the bowl).
 
+### Which keypoints make a person's picture (P4f, 2026-12-06)
+
+Since P4f the people recognition passes on (body_parts_pose) only the keypoints at or above its own
+probability_threshold (people_recognition_3d config.yaml: 0.2), and ED's picture of a person is the box around them.
+Checked on the four person photos at the robot's resolution with YOLOv8-pose (the robot's pose network), against the
+person boxes of expected_vlm_answers.yaml:
+
+| Photo | Keypoints kept at 0 / 0.2 / 0.5 | Box vs. the person box |
+|---|---|---|
+| sitting | 17 / 17 / 17 | IoU 0.94, covers 96 % |
+| sitting (2) | 17 / 17 / 17 | IoU 0.95, covers 96 % |
+| standing | 17 / 17 / 17 | IoU 0.92, covers 95 % |
+| standing (2) | 17 / 17 / 17 | IoU 0.90, covers 94 % |
+
+The lowest keypoint probability in these photos is 0.66: the threshold removes nothing, and the box holds the whole
+person. These people are fully in view; what the threshold is for (a hidden arm guessed with a low probability) is not
+in the photos yet (KNOWN_ISSUES.md #30). A person left with no trusted keypoint gets no picture: robot.vlm answers
+unknown and the ED people plugin logs a warning, so a threshold set too high shows.
+
 ## What this means for decisions
 
 1. **The detector is the bottleneck, not the VLM.** With the robot's boxes, describe falls from 0.83 to 0.39 because

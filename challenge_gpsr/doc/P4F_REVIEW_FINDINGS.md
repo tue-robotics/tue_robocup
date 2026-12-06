@@ -871,3 +871,15 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
     example (CI runs robot_smach_states' doctests); the facts with the fridge (impuls has no dishwasher), unknown
     entity, unnamed door and segmented object, no head, subject, time limit (D1 and D2 shown to catch a regression);
     test_doctest.py runs every action_server module's examples with test_tools' _TestDocTests (D7).
+- 2026-12-06, area 6 (ED people plugin; reviewed by the user and committed; the leak fix C1 was committed earlier):
+  - C4 at the source: people_recognizer_3d passes on (body_parts_pose) only the keypoints at or above its own
+    probability_threshold (trusted_body_parts), the ones its skeleton uses; the only reader is the ED people plugin. No
+    size limit in the plugin: robot.vlm's min_subject_side already refuses a too small picture.
+  - C7: the plugin warns when a person gets no picture; an old picture is already handled (area 3: describe uses ED's
+    picture only when at most max_age old, from the stamp).
+  - C9: boxMask moved into person_image.{h,cpp}; gtests of personImageBox (one keypoint, past the right and bottom
+    edge) and boxMask (quarter resolution, full resolution, the corner).
+  - The threshold evaluated on the four person photos (vlm-evaluation.md): every keypoint >= 0.66, nothing dropped,
+    box IoU 0.90-0.95 with the person boxes; people partly hidden are still to check (KNOWN_ISSUES #30).
+  - The optical-frame flip written three times (rgbd_image_buffer twice, the plugin): only duplication, parked by the
+    user as KNOWN_ISSUES #29.
