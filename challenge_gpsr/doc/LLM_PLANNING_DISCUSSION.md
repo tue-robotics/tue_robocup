@@ -221,6 +221,12 @@ check a plan the LLM wrote before the robot moves (a plan validator such as VAL:
 turn, e.g. no place before a pick-up), replacing the hand-written set-up rules of `actions/util/carrying.py`. Not
 decided; raised on 2026-11-28 while building 3c.
 
+For item S, when an action can promise `(open ?x)` (an open action, or ask-for-help opening a door): the robot names an
+entity in a fact's question only by a name the environment knows (robot_smach_states `entity_descriptions`, P4f area
+5), so the doors (`entry_door`, `exit_door_*`, typed `waypoint` in ED) and the appliances that open must be in the
+environment's object list (robocup_knowledge), or `(open ...)` about them stays unknown. Raised by the user on
+2026-12-06.
+
 ## 4.1. First list of bottlenecks toward "GPSR runs every challenge"
 
 1. The plan runs open-loop. The planner makes the whole plan up front and a failed step ends the task. There is no feedback, no replanning and no asking.

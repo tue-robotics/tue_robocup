@@ -21,7 +21,6 @@ import numpy as np
 import PyKDL as kdl
 import rospy
 from cv_bridge import CvBridge
-from ed.shape import RightPrism
 from ed_gui_server_msgs.srv import GetEntityInfoRequest
 from llm_client import BackendError
 from tf2_kdl import transform_to_kdl
@@ -218,8 +217,7 @@ class Vlm(RobotPart):
 
 def _has_shape(entity):
     """Whether ED gave the entity a shape with a volume (a room or a waypoint has none: an empty shape)"""
-    shape = getattr(entity, "shape", None)
-    return isinstance(shape, RightPrism) and bool(shape.convex_hull)
+    return getattr(getattr(entity, "shape", None), "has_volume", False)
 
 
 def _is_person(entity):

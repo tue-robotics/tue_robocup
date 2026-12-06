@@ -62,11 +62,11 @@ llm_client (78), llama_server_ros (14). Scratch scripts: /tmp/claude-1000/review
      Reject or scale K when `camera_info.width/height` differ from the image.
 
 5. **vlm_part.py:97-98: the subject is named differently from the statement. Design.**
-   - Default subject `"the " + etype`; facts.py's `entity_name` uses the id for generic types.
+   - Default subject `"the " + etype`; facts.py's `spoken_name` uses the id for generic types.
    - Furniture with etype `furniture`: "The furniture is in the middle of the picture. Statement: the kitchen cabinet
      is open."
    - Naming logic in two places that disagree.
-   - Fix: one shared `entity_name` in robot_skills used by both, or facts passes `subject=`.
+   - Fix: one shared `spoken_name` in robot_skills used by both, or facts passes `subject=`.
 
 6. **vlm/views.py:80-82 (CONTEXT): the "middle of the picture" sentence is false after clipping. Design / prompt
    correctness.**
@@ -408,7 +408,7 @@ Scope: action_server 6690f55 and e5b4118; `~/.claude/skills/sim-validation/scrip
 `vlm_sim_scenarios/impuls.yaml`.
 
 Tests ran green one file at a time: test_facts 26, test_outcomes 37, test_recipe_configuration 68, test_llm_tools 7;
-`entity_name` doctest by hand. Scratch scripts: /tmp/claude-1000/review4 (`repro_subject.py`, `repro_rejudge.py`).
+`spoken_name` doctest by hand. Scratch scripts: /tmp/claude-1000/review4 (`repro_subject.py`, `repro_rejudge.py`).
 
 ### Findings
 
@@ -430,9 +430,9 @@ Tests ran green one file at a time: test_facts 26, test_outcomes 37, test_recipe
    - In SDF worlds such as impuls furniture has an empty type in ED (the loader only sets `<model type=...>`, used for
      rooms and waypoints). Reproduced for `(open closet)`: "The object is in the middle of the picture.\\n\\nStatement:
      the closet is open". With type `furniture`: "The furniture is in the middle…".
-   - Fix: pass `subject="the " + entity_name(...)`.
+   - Fix: pass `subject="the " + spoken_name(...)`.
 
-3. **facts.py:150-163 (`entity_name`, `GENERIC_TYPES`): naming breaks on real ED types and ids. Bug, verified.**
+3. **facts.py:150-163 (`spoken_name`, `GENERIC_TYPES`): naming breaks on real ED types and ids. Bug, verified.**
    - `(open entry_door)` -> "the waypoint is open": every arena door entity (`entry_door`, `exit_door_*`,
      `initial_pose_door_*`) has type `waypoint`. Waypoints have no shape, so `_look_at` looks at the floor.
    - A room -> "the room is open" (matters for a future `(in ?x ?room)`).
@@ -472,7 +472,7 @@ Tests ran green one file at a time: test_facts 26, test_outcomes 37, test_recipe
    - waypoint, room or UUID names (3);
    - a statement with more `{n}` than arguments (IndexError, becomes UNKNOWN);
    - an off-centre hull for the look point (the fixture is centred and unrotated).
-   - Also: `catkin_add_nosetests(test)` (CMakeLists.txt:17) runs no doctests, so `entity_name`'s examples never run in
+   - Also: `catkin_add_nosetests(test)` (CMakeLists.txt:17) runs no doctests, so `spoken_name`'s examples never run in
      CI.
 
 8. **facts.py:192-196 (`_look_at`). Generality.**
@@ -593,7 +593,7 @@ user's agreement on the actions.
 25. Why a fact? -> A fact is a post-condition checked after a step (did "please open the dishwasher" work?), with check
     as its judge; answering "is the door open?" would be an action calling robot.vlm.check directly. check and describe
     are tools; the fact is one user of check. No action declares `open` until S. To confirm with the user: keep it.
-26. entity_name: exists elsewhere? -> Several namings exist (find._found_name, hand_over._object_name, the Vlm part's
+26. spoken_name: exists elsewhere? -> Several namings exist (find._found_name, hand_over._object_name, the Vlm part's
     subject, anchors). Action: one function in robot_smach_states.util.entity_descriptions (it knows the object list),
     allowlist naming (D3), used by facts, the Vlm part, find and hand_over.
 27. _look_at in facts. -> Duplicates LookAtEntity / look_at_segmentation_area. Action: one `look_at_entity(robot,
@@ -853,3 +853,21 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
   - Tests: the attribute sources (16, with the VlmSource gaps of B8), FindPeople (Q2, the room, the pass-through of the
     unchecked designator), the people pipeline's verdicts (entity_descriptions), the find sentences; Q2 and B3 shown
     to catch a regression. Docs (GLOSSARY "Attribute source", 37k) follow in area 9.
+- 2026-12-06, area 5 (facts; reviewed by the user and committed; Q1-Q3 answered yes; after review: entity_name renamed
+  spoken_name, the doors' names added to item S, the dead actions/clear_table.py deleted so action_server uses
+  test_tools' doctest runner like the other packages):
+  - Reuse: the facts' _look_at deleted, look_at_segmentation_area reused with `height` (default the top, as before;
+    the facts look at the middle) and safe for an entity without a shape (it raised); the facts' spoken_name deleted,
+    one spoken_name(entity, knowledge) in robot_smach_states.util.entity_descriptions (type, else id, else id without
+    -N, each only when the environment knows the name; else None), used by the facts, find and hand_over (U26, U27).
+  - "Has a volume" is ed_python's Shape.has_volume, used by robot.vlm and the look-at (it would have been two copies).
+  - check_by_vlm: unknown without asking for an entity the world model lacks or cannot name (D1, D3); the question and
+    the prompt's subject use the same name (D2, A5); a robot without a head asks without looking (D8); the look and
+    the question share the step_limits `effect-check` limit (20 s, overridable; D6), passed by the server's effect
+    check through check_fact(timeout).
+  - Not done (kept on purpose): the look aims above the entity's origin, not its hull's centre (D8 second half): moving
+    it would change UpdateEntityPose and the segmentation looks; ED's furniture origins are their middle.
+  - Tests: look_at_segmentation_area height and empty shape (the empty-shape one fails on the old line); spoken_name's
+    example (CI runs robot_smach_states' doctests); the facts with the fridge (impuls has no dishwasher), unknown
+    entity, unnamed door and segmented object, no head, subject, time limit (D1 and D2 shown to catch a regression);
+    test_doctest.py runs every action_server module's examples with test_tools' _TestDocTests (D7).

@@ -28,7 +28,11 @@ Example, "find a drink on the dinner table and give it to me", with the object l
 
 Descriptions are dicts, or objects with the same attributes (the action server's EntityDescription). Names are
 compared without regard to case, because the action server lowercases the whole task.
+
+spoken_name gives the name the robot uses for a seen entity when it speaks or asks about it ("the kitchen cabinet").
 """
+
+import re
 
 
 def _get(description, key):
@@ -130,6 +134,33 @@ def description_satisfies(held, wanted, knowledge):
     held_category = _get(held, "category")
     wanted_type, wanted_category = _get(wanted, "type"), _get(wanted, "category")
     return held_category is not None and wanted_type is None and _same(held_category, wanted_category)
+
+
+def spoken_name(entity, knowledge):
+    """
+    The name the robot uses for a seen entity when it speaks or asks about it: "the fridge", "the kitchen cabinet".
+
+    Only a name the environment knows (its objects, categories, furniture and rooms) is used: the entity's type
+    ("coke"), else its id ("kitchen_cabinet"), else its id without the number the world model added ("cup-2"). None when
+    none of these is known: a door typed "waypoint", an object with a generated id and no type.
+
+    >>> from types import SimpleNamespace
+    >>> knowledge = SimpleNamespace(object_names=[], object_categories=[], location_names=["kitchen_cabinet"],
+    ...                             location_rooms=[])
+    >>> spoken_name(SimpleNamespace(uuid="kitchen_cabinet", etype="furniture"), knowledge)
+    'kitchen cabinet'
+
+    :param entity: ed Entity
+    :param knowledge: the environment's robocup_knowledge
+    :return: the name, underscores as spaces, or None
+    """
+    names = (set(knowledge.object_names) | set(knowledge.object_categories) | set(knowledge.location_names)
+             | set(knowledge.location_rooms))  # fmt: skip
+    uuid = getattr(entity, "uuid", None) or ""
+    for candidate in (getattr(entity, "etype", None), uuid, re.sub(r"-\d+$", "", uuid)):
+        if candidate and candidate in names:
+            return candidate.replace("_", " ")
+    return None
 
 
 #: The colours a description can name, of a person's clothes or of an object (one list for both; the rulebook's colours

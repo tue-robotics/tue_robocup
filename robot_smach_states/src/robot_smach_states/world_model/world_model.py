@@ -19,12 +19,18 @@ def _color_info(string):
     rospy.loginfo('\033[92m' + string + '\033[0m')
 
 
-def look_at_segmentation_area(robot, entity, volume=None):
-    """ Has a robot look at a certain object and possibly a volume
+def look_at_segmentation_area(robot, entity, volume=None, height=1.0):
+    """
+    Has a robot look at an entity, or at one of its volumes, and wait until the head is there.
+
+    Example: look_at_segmentation_area(robot, cabinet, "shelf3") looks at the middle of the bottom of shelf 3;
+    look_at_segmentation_area(robot, cabinet, height=0.5) at the middle of the cabinet, above its origin
 
     :param robot: robot object
     :param entity: entity to look at
-    :param volume: string indicating the specific volume to look at (e.g., 'on_top_on' or 'shelf3')
+    :param volume: string indicating the specific volume to look at (e.g., 'on_top_on' or 'shelf3'); its bottom
+    :param height: without a volume, where between the bottom (0) and the top (1) of the entity's shape to look; an
+        entity without a shape (a room, a waypoint) is looked at at its origin
     """
 
     # Determine the height of the head target
@@ -41,11 +47,11 @@ def look_at_segmentation_area(robot, entity, volume=None):
         y = lookat_pos_map.y()
         z = lookat_pos_map.z()
     else:
-        # Look at the top of the entity to inspect
+        # Look at the entity above its origin, at `height` of its shape (default the top, to inspect it)
         pos = entity.pose.frame.p
         x = pos.x()
         y = pos.y()
-        z = pos.z() + entity.shape.z_max
+        z = pos.z() + (_shape_height(entity.shape, height) if getattr(entity.shape, "has_volume", False) else 0.0)
 
     # Point the head at the right direction
     robot.head.look_at_point(VectorStamped(kdl.Vector(x, y, z), entity.last_update_time, "map"), timeout=0)
@@ -62,6 +68,11 @@ def look_at_segmentation_area(robot, entity, volume=None):
         robot.torso.wait_for_motion_done()
 
     robot.head.wait_for_motion_done()
+
+
+def _shape_height(shape, height):
+    """The height at `height` between the bottom (0) and the top (1) of a shape, above the entity's origin"""
+    return shape.z_min + height * (shape.z_max - shape.z_min)
 
 
 class UpdateEntityPose(smach.State):

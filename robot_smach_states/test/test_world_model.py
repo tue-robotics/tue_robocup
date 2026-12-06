@@ -1,11 +1,10 @@
 import unittest
-from types import SimpleNamespace
-
 import PyKDL as kdl
 import rospy
 
 from ed_sensor_integration_msgs.srv import UpdateResponse
 from ed.entity import Entity
+from ed.shape import RightPrism, Shape
 from ed.volume import BoxVolume
 
 from robot_skills import Mockbot
@@ -116,7 +115,8 @@ class TestLookAtSegmentationArea(unittest.TestCase):
         self.robot = Mockbot()
         shelf = BoxVolume(kdl.Vector(0.2, -0.4, 0.8), kdl.Vector(0.6, 0.4, 1.2))
         pose = kdl.Frame(kdl.Rotation.RPY(0, 0, 1.5708), kdl.Vector(2, 1, 0))  # turned a quarter to the left
-        self.cabinet = Entity("cabinet", "cabinet", "map", pose, SimpleNamespace(z_max=1.5), {"shelf": shelf}, [],
+        hull = [kdl.Vector(-0.3, -0.2, 0), kdl.Vector(0.3, -0.2, 0), kdl.Vector(0.3, 0.2, 0)]
+        self.cabinet = Entity("cabinet", "cabinet", "map", pose, RightPrism(hull, 0.0, 1.5), {"shelf": shelf}, [],
                               rospy.Time(5))
 
     def looked_at(self):
@@ -138,6 +138,15 @@ class TestLookAtSegmentationArea(unittest.TestCase):
     def test_an_unknown_volume_is_the_top(self):
         look_at_segmentation_area(self.robot, self.cabinet, "drawer")
         self.assertEqual([2.0, 1.0, 1.5], self.looked_at()[0])
+
+    def test_any_height_of_the_entity(self):
+        look_at_segmentation_area(self.robot, self.cabinet, height=0.5)  # the facts: the middle (P4f)
+        self.assertEqual([2.0, 1.0, 0.75], self.looked_at()[0])
+
+    def test_an_entity_without_a_shape_is_looked_at_at_its_origin(self):
+        room = Entity("kitchen", "room", "map", kdl.Frame(kdl.Vector(5, 3, 0)), Shape(), {}, [], rospy.Time(5))
+        look_at_segmentation_area(self.robot, room)  # it raised NotImplementedError on the empty shape
+        self.assertEqual([5.0, 3.0, 0.0], self.looked_at()[0])
 
 
 if __name__ == '__main__':
