@@ -127,6 +127,39 @@ subject, so the VLM was never asked. The VLM's own accuracy on what was found st
   timeout: 207 of 560 requests failed, spread over the whole run. The 0.8B repeated itself until `max_tokens` (1024)
   twice.
 
+### In simulation, through the robot's code (P4d, 2026-12-03)
+
+`vlm_sim_test.py` (skill `sim-validation`; scenario `vlm_sim_scenarios/impuls.yaml`) places HERO at three viewpoints
+in the impuls simulation, then runs the robot's own code:
+
+- ED segments the furniture and `robot.vlm` describes every entity from ED's picture;
+- `robot.vlm.check` takes statements about furniture (its projected box) and about the whole image;
+- the fact `(open closet)` goes through the fact checker;
+- the people pipeline (the dummy recognition, which now gives the person's box) and `robot.vlm.describe` describe the
+  person from ED's picture of them;
+- FindPeople runs with HERO's attribute sources (all `vlm`).
+
+Truth: the models' types (objects file) and what the saved camera frames show. Model: Claude Sonnet (cloud). The local
+model was not run: the development laptop had about 1 GB of memory free next to the simulation.
+
+| What | Result |
+|---|---|
+| Objects ED segmented (7: 3 apples on the table; apple, banana, cup, "beer" in the closet), type / category / colour | 6 / 6 / 6 of 7 right; the "beer" model, a tall labelled cylinder, was called pringles (a fair reading of what it shows; scored wrong) |
+| Checks (8: cans, apple, no cup on the table; a person, no dog in the room; banana, bowl, no coke in the closet) | 8 of 8 |
+| The person (pose, gesture, clothing colour, garment), from ED's picture of them | 4 of 4: standing, no gesture, white, t-shirt |
+| FindPeople: "in a t-shirt" (found), "in red", "raising the left arm" (not found: the dummy claims both, the model shows neither) | 3 of 3; nothing left unchecked |
+| `(open closet)` (shelves without doors: not judged) | true |
+
+What it shows:
+
+- **The whole path works:** the dummy's box, ED's picture of the person, robot.vlm, the attribute sources and
+  FindPeople.
+- **The VLM judges what is shown, not what the pipeline reports:** in this run the dummy people recognition claimed a
+  raised arm and a red shirt; the VLM saw neither, and FindPeople followed the VLM. `people.yaml` has since been made
+  to say what the model shows (KNOWN_ISSUES.md #28), so both sources should now agree.
+- **The detector stays the bottleneck:** ED segmented no coke can, no bowl and no bottle, so they were never described
+  (the checks about the whole image still saw the cans and the bowl).
+
 ## What this means for decisions
 
 1. **The detector is the bottleneck, not the VLM.** With the robot's boxes, describe falls from 0.83 to 0.39 because

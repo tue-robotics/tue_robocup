@@ -202,7 +202,7 @@ increments that are each checked before the next, and is finished before the nex
 | 2 | Descriptions for entities (schema, action server `EntityDescription`, `find`), starting with people (5c). | 1 | Done |
 | 3 | Execute one step at a time with feedback: outcomes and reasons, honest navigation, time limits and stop, checks after a step, the held object, replanning, memory, asking for help (5d). | 2 | Done in simulation (3a-3g and the closing step); the robot session follows |
 | L1 | A local multimodal model server (Qwen3.5-4B or -9B; HERO's GPU has 16 GB). Moved before S on 2026-11-30: it has no prerequisites and unblocks P4, L2 and A1. | | Done 2026-12-02 (5e): `llama_server_ros` and `llm_client`, the planner on `for_job`, measured on the development machine, reviewed, CI passing locally. On HERO2: measure the candidates with perception running (`llm_measure.py`), which decides L2. |
-| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. Includes a simulation test of the VLM against Gazebo's ground truth (user, 2026-12-02), counting only what is visible (occlusion), with a HERO2 candidate model. And a test set of real robot images from the user (also the paper's figures), with the expected answers, run like the replan test set. | L1 | Designed 2026-12-03 (5f, 37a-37p); P4a built 2026-12-03 (results in vlm-evaluation.md); P4b and P4c built 2026-12-03; P4d to do; P4e (the user's review of what is unreviewed) closes P4. |
+| P4 | VLM tools: `describe` (people: garment, guest description), `check` (one closed question), fallback for rejected crops (that part comes with P2). Moved before S on 2026-11-30, for the 2027 paper. Includes a simulation test of the VLM against Gazebo's ground truth (user, 2026-12-02), counting only what is visible (occlusion), with a HERO2 candidate model. And a test set of real robot images from the user (also the paper's figures), with the expected answers, run like the replan test set. | L1 | Designed 2026-12-03 (5f, 37a-37p); P4a built 2026-12-03 (results in vlm-evaluation.md); P4b, P4c and P4d built 2026-12-03 (sim results in vlm-evaluation.md); P4e (the user's review of what is unreviewed) closes P4. |
 | S | Action registry: one descriptor per action (name, description, typed parameters, preconditions and effects as facts, the reasons it can give) from which the plan schema, the prompt, `compile_plan`, the describe text of a replan and the fact checks are made (4.4). First it makes today's shared frame; a schema with one shape per action replaces the frame only after a local model was measured on it with the replan set (L2). | 3 | |
 | P1 | Evaluation set for perception: the official pictures of a past competition and photos of our own objects; measures accuracy, how often "unknown" is right, and latency on HERO's GPU. | | |
 | P2 | A classifier that matches object crops against the official pictures, behind `ed.classify` (vlm-or-llm 4.3, stage 2). | P1 | |
@@ -700,6 +700,31 @@ P4's tools are a perception service used by skills and fact checks; they are off
 | 37r | **First version: ask about everyone.** FindPeople describes every person it sees with every attribute whose source is the VLM, before filtering. It does not use the networks' answers as a pre-filter: they are the weak part (vlm-evaluation.md), and the VLM should not depend on them. This is slow with a local model (about 5-10 s per person on Qwen3.5-4B, development laptop), so it is a known limitation to improve (KNOWN_ISSUES.md). The person *detector* and its keypoints are still the VLM's input: they decide who is seen and where the crop is. |
 | 37s | **HERO starts with every person attribute from the VLM.** In skills.yaml: gesture, pose, clothing_color and garment all `vlm`. It is configuration only, so the sim test (P4d) and the robot session measure the VLM itself; a source goes back to `people_recognition` or `both` by changing one line. |
 
+### P4d as built (2026-12-03)
+
+- **Simulated people have a picture.** The dummy people recognition (`people_recognition_3d`) gives each person the
+  keypoints of an upright box around them, from the floor to the head (`sim_people.person_image_points`, tested), so
+  the ED people plugin (37q) keeps their picture as on the robot. KNOWN_ISSUES.md #28 of P4b is closed by this.
+- **The simulation test** is `vlm_sim_test.py` in the `sim-validation` skill, with the scenario per world in
+  `vlm_sim_scenarios/` (impuls: the dinner table, the closet, the kitchen person; expected answers written from the
+  saved camera frames).
+  - It places the robot at each viewpoint through Gazebo (the navigation is not under test). It waits until the robot
+    stands still, upright and with its map pose caught up, and stops with an error otherwise.
+  - Then it runs the robot's code: SegmentObjects and robot.vlm.describe, robot.vlm.check, the fact checker, the
+    people pipeline, and FindPeople with HERO's sources.
+  - Truth: the models' types, and their colours as the simulator shows them (not the object list's).
+- **Results** (Claude, vlm-evaluation.md):
+  - objects 6 of 7 (the "beer" model read as pringles);
+  - checks 8 of 8;
+  - the person 4 of 4;
+  - FindPeople 3 of 3: the VLM follows what is shown, not the dummy's claims.
+- **Found:** the simulated person's look contradicted `people.yaml` (KNOWN_ISSUES.md #28). Fixed: `people.yaml` says
+  what the model shows (the user's choice), and the scenario runs the person's finds with both sources.
+  Placing the robot inside furniture tips it over, and its base slides after a jump (robot-sim skill, HERO profile).
+- **Not run:** the local model next to the simulation (about 1 GB of memory free on the development laptop); the
+  sim test with a closable piece of furniture (the impuls models have no doors, so `(open ...)` is reported, not
+  judged).
+
 ### P4c as built (2026-12-03)
 
 - **`(open ?entity)`** has its check in `action_server/facts.py`. The robot looks at the middle of the entity's
@@ -794,7 +819,8 @@ P4's tools are a perception service used by skills and fact checks; they are off
     ed_people_recognition (the person image), hero_description (skills.yaml) and tue_robocup (robot.vlm, attribute
     sources, FindPeople, Mockbot, docs), committed 2026-12-03 without review on the user's request;
   - all of P4c: action_server `facts.py` (the `open` fact, `VLM_STATEMENTS`) and its tests, and these notes;
-  - plus what P4d adds.
+  - all of P4d: people_recognition (`sim_people.py`, the dummy node, tests), the sim test in the sim-validation skill
+    (`vlm_sim_test.py`, `vlm_sim_scenarios/impuls.yaml`), and these notes, vlm-evaluation.md and KNOWN_ISSUES.md #28.
 - **Still open from P4a:**
   - latency on HERO2 with perception running (robot session);
   - the two TODOs in the expected answers (the device, the lock).

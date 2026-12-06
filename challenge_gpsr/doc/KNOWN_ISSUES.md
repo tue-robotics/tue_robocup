@@ -397,10 +397,24 @@ Ways to make it faster, to measure first: ask only people nearer than the search
 who fits when the nearest is wanted; keep one description per person across the looks of one search; describe the
 people of one image in one request (the marked view).
 
-## 28. In simulation people have no image for the VLM
+## 28. In simulation the person's look differs from what the dummy people recognition reports
 
-ED keeps each person's image from the box of their pose keypoints (37q). The dummy people node of the simulation
-(`people_recognition_3d`'s `dummy_people_recognition_3d_node.py`) gives no keypoints, so in simulation a person has no
-image and robot.vlm describes them as unknown ("ED has no picture"). For the sim test (P4d) the dummy node is to give
-each person a box projected from their position.
+Found in P4d (2026-12-03). The kitchen person of the impuls simulation is two things: the Gazebo model
+`person_standing` (standing, arms down, white t-shirt, jeans) and an entry of `people.yaml` for the dummy people
+recognition (left arm raised, red shirt, standing). HERO now judges every person attribute with the VLM
+(skills.yaml, 37s), which sees the model. So in simulation "the waving person" or "the person in red" is no longer
+found, where the dummy's tags alone would have found him. That is right for the VLM, but the scene
+contradicts itself. Ways out, to decide: make `people.yaml` say what the model shows (and change the commands of the
+earlier simulation tests), or put a model in Gazebo that does what `people.yaml` says (a waving person in red), or let
+the simulation use the people pipeline as the source (skills.yaml per simulation).
 
+Fixed in P4d (the user chose the first): `people.yaml` now says what the model shows (standing, LNotHolding and
+RNotHolding, shirt white), and its header asks that every person there matches their Gazebo model, since the VLM judges
+the model and the people pipeline the list. The people pipeline's source judges the new entry like the model looks
+(standing and white fit; waving, raising the left arm and red do not). The scenario of `vlm_sim_test.py` now runs
+these finds with both sources (`sources: {}` = the people pipeline only), so a future mismatch shows as a wrong find.
+No recorded test command or script asked for this person by gesture or colour (docs, skills and test scripts
+searched), so none needed changing.
+Simulation commands for this person: "the person in a t-shirt", "the standing person in the kitchen", "the person in
+white"; a waving person needs a Gazebo model that waves. The model is not static and was found 0.27 m from its place
+after earlier runs.
