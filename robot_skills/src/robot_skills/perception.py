@@ -24,6 +24,10 @@ from pykdl_ros import VectorStamped
 from robot_skills.robot_part import RobotPart
 from robot_skills.util.image_operations import img_cutout, img_recognitions_to_rois
 
+#: The rectified colour image and its camera info under a camera's namespace (the names of ROS's image_proc)
+RGB_IMAGE_TOPIC = "rgb/image_rect_color"
+RGB_CAMERA_INFO_TOPIC = "rgb/camera_info"
+
 
 class Perception(RobotPart):
     def __init__(
@@ -406,6 +410,38 @@ class Perception(RobotPart):
             return self._image_data
         else:
             return None, None, None
+
+    def get_rgb_image_and_info(self, timeout=5.0):
+        """
+        A colour image taken after this call, rectified, with its own camera info: a picture of the scene as the
+        camera sees it now, without depth. Never an image from before the call (the head may have moved since).
+
+        Example: image, camera_info = robot.perception.get_rgb_image_and_info()
+            -> (sensor_msgs/Image of <camera>/rgb/image_rect_color, sensor_msgs/CameraInfo of <camera>/rgb/camera_info)
+
+        :param timeout: seconds to wait for the image
+        :return: (sensor_msgs/Image, sensor_msgs/CameraInfo) with the same stamp, or (None, None) when none came in time
+        """
+        requested = rospy.Time.now()
+        received = []
+        event = Event()
+
+        def callback(image, camera_info):
+            if image.header.stamp >= requested and not event.is_set():
+                received.append((image, camera_info))
+                event.set()
+
+        image_sub = message_filters.Subscriber("{}/{}".format(self._camera_base_ns, RGB_IMAGE_TOPIC), Image)
+        info_sub = message_filters.Subscriber("{}/{}".format(self._camera_base_ns, RGB_CAMERA_INFO_TOPIC), CameraInfo)
+        synchronizer = message_filters.TimeSynchronizer([image_sub, info_sub], queue_size=5)
+        synchronizer.registerCallback(callback)
+        event.wait(timeout)
+        image_sub.unregister()
+        info_sub.unregister()
+        if not received:
+            rospy.logwarn("No colour image from {} within {} s".format(self._camera_base_ns, timeout))
+            return None, None
+        return received[0]
 
     def detect_person_3d(self, rgb, depth, depth_info):
         return self._person_recognition_3d_srv(image_rgb=rgb, image_depth=depth, camera_info_depth=depth_info).people

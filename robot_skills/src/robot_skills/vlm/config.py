@@ -36,6 +36,7 @@ VlmConfig = namedtuple(
         "min_subject_side",
         "min_long_side",
         "jpeg_quality",
+        "max_picture_age",
     ],
 )
 
@@ -75,6 +76,7 @@ def load_vlm_config(environ=None):
             min_subject_side=int(views["min_subject_side"]),
             min_long_side=int(picture["min_long_side"]),
             jpeg_quality=int(picture["jpeg_quality"]),
+            max_picture_age=float(picture["max_age"]),
         )
     except (KeyError, TypeError, ValueError) as e:
         raise SettingsError("{} lacks or has a wrong setting: {}".format(SETTINGS_FILE, e))

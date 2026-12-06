@@ -814,3 +814,23 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
   - describe refuses value lists that are not non-empty lists of words or that list other/unknown (A7).
   - Not done here (their areas): the robot part's picture source and fresh image (3), docs and glossary (9), the
     reruns of the evaluation (11).
+- 2026-12-06, area 3 (the robot part; reviewed by the user and committed; after review: GetEntityInfo.WHOLE_IMAGE (-1)
+  instead of a large border number):
+  - Reuse decided: ROS's camera model and region (area 2); ED's picture, its region and its stamp through ED's own
+    get_entity_info (extended, not duplicated). No new ED service for an entity's region in a new image: ED has none,
+    and a new one would be new ED code; the Python projection with ROS's camera model stays (ED's renderer would be more
+    exact: an option for later).
+  - ed_gui_server (new branch feature/llm, in checkout_llm_branches.sh): the picture cut moved into
+    measurement_images.{h,cpp} with a gtest pinned on the old behaviour first; then the off-by-one fixed (the last row
+    and column were cut off), an empty mask gives no images, and GetEntityInfo answers measurement_image_roi (where the
+    entity is in measurement_image_unmasked) and measurement_stamp.
+  - robot_skills: perception.get_rgb_image_and_info (rectified colour image + its camera info, taken after the call,
+    nothing on a timeout; get_rgb_depth_caminfo and its 15 users unchanged); world_model_ed.get_entity_info takes the
+    border; robot.vlm rewritten: describe cuts ED's recent picture (vlm.yaml picture.max_age) with the evaluated views,
+    else the current camera image with the projected region (furniture); check uses the current camera image, and a
+    question about an entity it cannot show is UNKNOWN (no whole-image fallback, D1); never raises (A1, A2), a wrong
+    call logged as an error (A8), not operational while the model is unreachable (A9); tests with a moved and rotated
+    camera (A12) and the gaps of A13, two of them shown to catch a broken transform order and a missing guard.
+  - llm_logs: a broken record never raises, a level someone set is kept (A14); llm_client: tests of a streamed answer
+    (structured output preferred, cut off at max_tokens) (A13).
+  - Left for area 5: the subject's name from the shared naming function (A5).

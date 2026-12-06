@@ -222,18 +222,23 @@ class ED(RobotPart):
 
         return entities[0]
 
-    def get_entity_info(self, uuid):
+    def get_entity_info(self, uuid, measurement_image_border=20):
         """
         What ED knows of an entity beyond its pose: type, properties and the images of its last measurement.
 
+        Example: get_entity_info("coke-1").measurement_image_unmasked -> JPEG bytes of the coke with 20 pixels around it
+
         :param uuid: the entity's id in ED
-        :return: ed_gui_server_msgs GetEntityInfoResponse; of the last measurement, as JPEG bytes:
-            measurement_image is the whole camera image, black outside the entity's mask; measurement_image_unmasked
-            is the entity's part of the image with a border of 20 pixels (empty when the entity was never measured).
-            An empty response when ED cannot answer.
+        :param measurement_image_border: pixels of the camera image around the entity in measurement_image_unmasked;
+            GetEntityInfoRequest.WHOLE_IMAGE for the whole camera image
+        :return: ed_gui_server_msgs GetEntityInfoResponse; of the last measurement (all empty when the entity was never
+            measured): measurement_image, the whole camera image black outside the entity's mask, and
+            measurement_image_unmasked, the entity's part of the image with the border (JPEG bytes);
+            measurement_image_roi, where the entity is in measurement_image_unmasked; measurement_stamp, when it was
+            taken. An empty response when ED cannot answer.
         """
         try:
-            return self._ed_entity_info_query_srv(id=uuid, measurement_image_border=20)
+            return self._ed_entity_info_query_srv(id=uuid, measurement_image_border=measurement_image_border)
         except rospy.ServiceException as e:
             rospy.logerr("Cannot get the entity info of '{}': {}".format(uuid, e))
             return GetEntityInfoResponse()

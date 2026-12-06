@@ -257,7 +257,7 @@ class TestViews(unittest.TestCase):
 
 BRINGUP_FILES = {
     "vlm.yaml": "views: {crop_margin: 0.1, crop_margin_pixels: 8, context_scale: 2.0, mark_colour: [255, 255, 0], "
-                "mark_name: cyan, min_subject_side: 16}\npicture: {min_long_side: 448, jpeg_quality: 90}\n",
+                "mark_name: cyan, min_subject_side: 16}\npicture: {min_long_side: 448, jpeg_quality: 90, max_age: 5.0}\n",
     "vlm_describe.md": "<!-- for the editors -->\n## instructions\nAnswer {{other}} or {{unknown}}.\n"
                        "## question\n{{where}}\n\nAttributes:\n{{attributes}}\n",
     "vlm_check.md": "## instructions\nSay {{unknown}} when you cannot tell.\n## question\n{{where}}\n\n"

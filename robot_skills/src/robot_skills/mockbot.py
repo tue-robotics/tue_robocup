@@ -252,6 +252,7 @@ class Perception(MockedRobotPart):
         self.get_best_face_recognition = AlteredMagicMock()
         self.get_rgb_depth_caminfo = AlteredMagicMock()
         self.get_image = AlteredMagicMock()
+        self.get_rgb_image_and_info = AlteredMagicMock()
         #: As skills.yaml's person_attribute_sources; empty: the defaults (a test sets e.g. {"garment": "vlm"})
         self.person_attribute_sources = {}
         self.detect_person_3d = AlteredMagicMock()

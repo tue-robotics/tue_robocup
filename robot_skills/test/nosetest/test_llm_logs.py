@@ -35,6 +35,24 @@ class TestForwardLlmClientLogs(unittest.TestCase):
         info.assert_called_once_with("llm_client: job vlm, profile local: 0.50 s")
         warn.assert_called_once_with("llm_client: job planner: asking the local profile")
 
+    def test_a_level_someone_set_is_kept(self):
+        self.logger.handlers = [h for h in self.logger.handlers if not isinstance(h, RospyHandler)]
+        self.logger.setLevel(logging.DEBUG)
+        with mock.patch("rospy.core.is_initialized", return_value=True):
+            forward_llm_client_logs()
+        self.assertEqual(logging.DEBUG, self.logger.level)
+
+    def test_every_level_and_a_broken_record_never_raises(self):
+        handler = RospyHandler()
+        with mock.patch("rospy.logerr") as error, mock.patch("rospy.logdebug") as debug:
+            handler.emit(logging.LogRecord("llm_client", logging.ERROR, "", 0, "no server", None, None))
+            handler.emit(logging.LogRecord("llm_client", logging.DEBUG, "", 0, "request", None, None))
+            with mock.patch.object(handler, "handleError") as handle_error:
+                handler.emit(logging.LogRecord("llm_client", logging.INFO, "", 0, "%d tokens", ("many",), None))
+        error.assert_called_once_with("no server")
+        debug.assert_called_once_with("request")
+        handle_error.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

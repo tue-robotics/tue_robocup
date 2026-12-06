@@ -1,6 +1,7 @@
 """
-Tests of robot.vlm (robot_skills.vlm_part) with a fake model, camera, ED and tf: which picture it asks about, and that
-it answers UNKNOWN with the reason, never an exception, when it cannot ask (LLM_PLANNING_DISCUSSION.md 37g, 37i, 37q).
+Tests of robot.vlm (robot_skills.vlm_part) with a fake model, camera, ED and tf: which picture it asks about and where
+the subject is in it, and that it answers UNKNOWN with the reason, never an exception, when it cannot ask
+(LLM_PLANNING_DISCUSSION.md 37g, 37i, 37q).
 """
 
 import json
@@ -14,74 +15,98 @@ import PyKDL as kdl
 import rospy
 from cv_bridge import CvBridge
 from ed.entity import Entity
-from ed.shape import RightPrism
+from ed.shape import RightPrism, Shape
+from ed_gui_server_msgs.srv import GetEntityInfoRequest
 from geometry_msgs.msg import TransformStamped
+from llm_client import BackendError
 from sensor_msgs.msg import CameraInfo
 
+from robot_skills import vlm
 from robot_skills.test_tools.mock_vlm_config import DESCRIBE_INSTRUCTIONS, mock_vlm_config
-from robot_skills.vlm import UNKNOWN, YES
+from robot_skills.vlm import UNKNOWN, YES, region
 from robot_skills.vlm_part import Vlm
 
 GARMENT = {"garment": ("jacket", "shirt", "sweater")}
 #: A 640 x 480 camera with focal length 500
 CAMERA_INFO = CameraInfo(width=640, height=480, K=[500, 0, 320, 0, 500, 240, 0, 0, 1],
                          P=[500, 0, 320, 0, 0, 500, 240, 0, 0, 0, 1, 0])  # fmt: skip
+NOW = rospy.Time(100)
+#: Where the person is in ED's picture of them
+PERSON_REGION = region(200, 100, 280, 300)
 
 
 class FakeJob(object):
-    """Answers every request with the same JSON and records (instructions, question, number of images)"""
+    """Answers every request with the same JSON and records (instructions, question, the picture's shape)"""
 
     def __init__(self, answer, error=None):
         self.answer, self.error, self.requests = answer, error, []
 
     def generate(self, system_prompt, messages, schema, schema_name="answer", images=None, timeout=None):
-        self.requests.append((system_prompt, messages[-1]["content"], len(images or [])))
+        picture = cv2.imdecode(np.frombuffer(images[0], np.uint8), cv2.IMREAD_COLOR)
+        self.requests.append((system_prompt, messages[-1]["content"], picture.shape[:2]))
         if self.error:
             raise self.error
         return SimpleNamespace(text=json.dumps(self.answer), latency=0.5, profile="local")
 
 
-def entity(uuid, etype, z=2.0, super_types=()):
-    """An entity in the camera's optical frame ("map" here, with an identity transform): 0.6 x 1.8 m, 0.4 m deep"""
+def entity(uuid, etype, frame=None, shape=True):
+    """An entity of 0.6 x 1.8 m, 0.4 m deep; by default 2 m in front of the camera (identity transform)"""
     hull = [kdl.Vector(-0.3, -0.9, 0), kdl.Vector(0.3, -0.9, 0), kdl.Vector(0.3, 0.9, 0), kdl.Vector(-0.3, 0.9, 0)]
-    return Entity(uuid, etype, "map", kdl.Frame(kdl.Vector(0, 0, z)), RightPrism(hull, 0.0, 0.4), {},
-                  list(super_types), rospy.Time(0))  # fmt: skip
+    return Entity(uuid, etype, "map", frame or kdl.Frame(kdl.Vector(0, 0, 2.0)),
+                  RightPrism(hull, 0.0, 0.4) if shape else Shape(), {}, [], rospy.Time(0))  # fmt: skip
 
 
-def jpeg(height=120, width=60):
+def jpeg(height, width):
     return cv2.imencode(".jpg", np.full((height, width, 3), 128, np.uint8))[1].tobytes()
+
+
+def transform(rotation=(0, 0, 0, 1)):
+    """A TransformStamped from map to the camera with this rotation (x, y, z, w) and no translation"""
+    stamped = TransformStamped()
+    q = stamped.transform.rotation
+    q.x, q.y, q.z, q.w = rotation
+    return stamped
 
 
 class VlmPartTest(unittest.TestCase):
     def setUp(self):
         self.ed = mock.Mock()
-        self.ed.get_entity_info.return_value = SimpleNamespace(measurement_image_unmasked=jpeg())
+        self.ed_picture(age=1.0)
         rgb = CvBridge().cv2_to_imgmsg(np.zeros((480, 640, 3), np.uint8), "bgr8")
         rgb.header.frame_id = "camera_optical"
         self.perception = mock.Mock()
-        self.perception.get_rgb_depth_caminfo.return_value = (rgb, None, CAMERA_INFO)
-        identity = TransformStamped()
-        identity.transform.rotation.w = 1.0
+        self.perception.get_rgb_image_and_info.return_value = (rgb, CAMERA_INFO)
         self.tf = mock.Mock()
-        self.tf.lookup_transform.return_value = identity
-        for name in ("loginfo", "logwarn"):
+        self.tf.lookup_transform.return_value = transform()
+        self.log = {}
+        for name in ("loginfo", "logwarn", "logerr"):
             patcher = mock.patch("rospy." + name)
-            patcher.start()
+            self.log[name] = patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch("rospy.Time.now", return_value=NOW)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def ed_picture(self, age, picture=True):
+        """ED's last measurement of an entity: the whole camera image, the person in it, taken `age` seconds ago"""
+        self.ed.get_entity_info.return_value = SimpleNamespace(
+            measurement_image_unmasked=jpeg(480, 640) if picture else b"", measurement_image_roi=PERSON_REGION,
+            measurement_stamp=NOW - rospy.Duration(age))  # fmt: skip
 
     def part(self, job, config=None):
         return Vlm("hero", self.tf, self.perception, self.ed, job=job, config=config or mock_vlm_config())
 
 
 class TestDescribe(VlmPartTest):
-    def test_a_person_is_described_from_eds_picture_of_them(self):
+    def test_a_person_is_cut_from_eds_recent_picture_as_evaluated(self):
         job = FakeJob({"garment": {"value": "jacket", "words": ""}})
         description = self.part(job).describe(entity("person-1", "person"), GARMENT)
         self.assertEqual(("jacket", None), (description.value("garment"), description.failure))
-        self.ed.get_entity_info.assert_called_once_with("person-1")
-        instructions, question, images = job.requests[0]
-        self.assertEqual((DESCRIBE_INSTRUCTIONS, 1), (instructions, images))
+        self.ed.get_entity_info.assert_called_once_with("person-1", GetEntityInfoRequest.WHOLE_IMAGE)
+        instructions, question, shape = job.requests[0]
+        self.assertEqual((DESCRIBE_INSTRUCTIONS, (448, 179)), (instructions, shape))  # 80 x 200 + 10 %, enlarged
         self.assertIn("The picture shows the person.", question)
+        self.perception.get_rgb_image_and_info.assert_not_called()
 
     def test_an_object_is_never_named_by_its_type(self):
         job = FakeJob({"garment": {"value": "unknown", "words": ""}})
@@ -89,18 +114,43 @@ class TestDescribe(VlmPartTest):
         self.assertIn("The picture shows the object.", job.requests[0][1])
         self.assertNotIn("coke", job.requests[0][1])
 
-    def test_without_a_picture_nothing_is_asked_and_all_is_unknown(self):
-        self.ed.get_entity_info.return_value = SimpleNamespace(measurement_image_unmasked=b"")
-        job = FakeJob({})
-        description = self.part(job).describe(entity("person-1", "person"), GARMENT)
-        self.assertEqual((UNKNOWN, []), (description.value("garment"), job.requests))
-        self.assertIn("no picture of person-1", description.failure)
+    def test_without_a_recent_picture_furniture_is_found_in_the_camera_image(self):
+        self.ed_picture(age=10.0)  # older than max_picture_age (5 s)
+        job = FakeJob({"garment": {"value": "unknown", "words": ""}})
+        self.part(job).describe(entity("cabinet", "cabinet"), GARMENT)
+        self.assertEqual((540, 180), job.requests[0][2])  # the projected 150 x 450 with 10 %
+        self.perception.get_rgb_image_and_info.assert_called_once()
 
-    def test_a_model_that_cannot_answer_gives_unknown_not_an_exception(self):
-        job = FakeJob({}, error=RuntimeError("model server unreachable"))
-        description = self.part(job).describe(entity("person-1", "person"), GARMENT)
+    def test_without_a_recent_picture_a_person_without_a_shape_is_unknown(self):
+        for age, picture in [(10.0, True), (0.0, False)]:
+            self.ed_picture(age, picture)
+            job = FakeJob({})
+            description = self.part(job).describe(entity("person-1", "person", shape=False), GARMENT)
+            self.assertEqual((UNKNOWN, []), (description.value("garment"), job.requests))
+            self.assertIn("no picture of person-1", description.failure)
+
+    def test_an_unreachable_model_gives_unknown_and_the_part_is_not_operational_until_it_answers(self):
+        part = self.part(FakeJob({}, error=BackendError("no connection", unavailable=True)))
+        description = part.describe(entity("person-1", "person"), GARMENT)
         self.assertEqual(UNKNOWN, description.value("garment"))
-        self.assertIn("model server unreachable", description.failure)
+        self.assertIn("no connection", description.failure)
+        self.assertFalse(part._operational)
+        part._job = FakeJob({"garment": {"value": "jacket", "words": ""}})
+        part.describe(entity("person-1", "person"), GARMENT)
+        self.assertTrue(part._operational)
+
+    def test_a_wrong_call_gives_unknown_and_is_logged_as_an_error(self):
+        job = FakeJob({})
+        description = self.part(job).describe(entity("person-1", "person"), {"garment": "jacket"})  # not a list
+        self.assertEqual((UNKNOWN, []), (description.value("garment"), job.requests))
+        self.assertIn("wrong call", description.failure)
+        self.log["logerr"].assert_called_once()
+
+    def test_any_other_failure_gives_unknown_not_an_exception(self):
+        self.ed.get_entity_info.side_effect = RuntimeError("ED is gone")
+        description = self.part(FakeJob({})).describe(entity("person-1", "person"), GARMENT)
+        self.assertEqual(UNKNOWN, description.value("garment"))
+        self.assertIn("ED is gone", description.failure)
 
     def test_a_robot_without_its_vlm_files_gives_unknown_not_an_exception(self):
         part = Vlm("hero", self.tf, self.perception, self.ed, job=FakeJob({}))  # the config from the bringup
@@ -113,42 +163,62 @@ class TestDescribe(VlmPartTest):
 class TestCheck(VlmPartTest):
     ANSWER = {"seen": "One door stands open.", "answer": "yes"}
 
+    def check(self, job, question, an_entity=None):
+        """The part's check, and the region it gave the tool (None for the whole image)"""
+        with mock.patch("robot_skills.vlm_part.vlm.check", wraps=vlm.check) as tool:
+            result = self.part(job).check(question, an_entity)
+        shown = tool.call_args[0][5] if tool.called and len(tool.call_args[0]) > 5 else None
+        return result, shown and (shown.x_offset, shown.y_offset, shown.width, shown.height)
+
     def test_a_question_about_an_entity_shows_its_projected_region_with_its_surroundings(self):
         job = FakeJob(self.ANSWER)
-        result = self.part(job).check("is the cabinet open?", entity("cabinet-1", "cabinet"))
+        result, shown = self.check(job, "is the cabinet open?", entity("cabinet-1", "cabinet"))
         self.assertEqual((YES, "One door stands open.", None), (result.answer, result.seen, result.failure))
+        self.assertEqual((245, 15, 150, 450), shown)
         self.assertIn("The cabinet is in the middle of the picture.", job.requests[0][1])
-        self.tf.lookup_transform.assert_called_once()
         self.assertEqual(("camera_optical", "map"), self.tf.lookup_transform.call_args[0][:2])
+
+    def test_the_region_follows_the_camera_transform(self):
+        # A12: the camera turned a quarter about its y axis; the cabinet 2 m along map's -x is then in front of it
+        self.tf.lookup_transform.return_value = transform((0, 0.7071068, 0, 0.7071068))
+        cabinet = entity("cabinet-1", "cabinet", kdl.Frame(kdl.Vector(-2.0, 0, 0)))
+        _, shown = self.check(FakeJob(self.ANSWER), "is the cabinet open?", cabinet)
+        self.assertEqual((320, 0, 118, 480), shown)  # x 0..0.4 m at 1.7..2.3 m; y beyond the image clipped
 
     def test_a_question_without_an_entity_is_about_the_whole_image(self):
         job = FakeJob(self.ANSWER)
-        self.part(job).check("is there a person in the room?")
-        self.assertNotIn("middle of the picture", job.requests[0][1])
+        result, shown = self.check(job, "is there a person in the room?")
+        self.assertEqual((YES, None), (result.answer, shown))
+        self.assertEqual((480, 640), job.requests[0][2])
         self.tf.lookup_transform.assert_not_called()
 
-    def test_an_entity_behind_the_camera_falls_back_to_the_whole_image(self):
-        job = FakeJob(self.ANSWER)
-        self.part(job).check("is the cabinet open?", entity("cabinet-1", "cabinet", z=-3.0))
-        self.assertNotIn("middle of the picture", job.requests[0][1])
-        self.assertTrue(job.requests[0][1].endswith("Question: is the cabinet open?"))
+    def test_an_entity_that_cannot_be_shown_is_unknown_never_the_whole_image(self):
+        # D1: an answer about the whole image would be about something else
+        unreachable = mock.Mock(side_effect=RuntimeError("extrapolation into the future"))
+        for case, an_entity, lookup in [
+            ("behind the camera", entity("cabinet-1", "cabinet", kdl.Frame(kdl.Vector(0, 0, -3.0))), None),
+            ("no transform", entity("cabinet-1", "cabinet"), unreachable),
+            ("an empty shape (a room)", entity("kitchen", "room", shape=False), None),  # A1: no exception
+        ]:  # fmt: skip
+            self.tf.lookup_transform.side_effect = lookup
+            job = FakeJob(self.ANSWER)
+            result, _ = self.check(job, "is the cabinet open?", an_entity)
+            self.assertEqual((UNKNOWN, []), (result.answer, job.requests), case)
+            self.assertIsNotNone(result.failure, case)
 
-    def test_an_entity_without_a_transform_falls_back_to_the_whole_image(self):
-        self.tf.lookup_transform.side_effect = RuntimeError("extrapolation into the future")
-        job = FakeJob(self.ANSWER)
-        self.assertEqual(YES, self.part(job).check("is the cabinet open?", entity("cabinet-1", "cabinet")).answer)
-        self.assertNotIn("middle of the picture", job.requests[0][1])
-
-    def test_without_a_camera_image_nothing_is_asked(self):
-        self.perception.get_rgb_depth_caminfo.return_value = (None, None, None)
-        job = FakeJob(self.ANSWER)
-        result = self.part(job).check("is the cabinet open?")
-        self.assertEqual((UNKNOWN, []), (result.answer, job.requests))
-        self.assertIn("no camera image", result.failure)
+    def test_without_a_usable_camera_image_nothing_is_asked(self):
+        other_size = CameraInfo(width=1280, height=960, P=CAMERA_INFO.P)
+        rgb_16 = CvBridge().cv2_to_imgmsg(np.zeros((480, 640), np.uint16), "16UC1")  # A2: no exception
+        for camera, said in [((None, None), "no camera image"), ((rgb_16, other_size), "1280 x 960"),
+                             ((rgb_16, CAMERA_INFO), "16UC1")]:  # fmt: skip
+            self.perception.get_rgb_image_and_info.return_value = camera
+            job = FakeJob(self.ANSWER)
+            result, _ = self.check(job, "is the cabinet open?")
+            self.assertEqual((UNKNOWN, []), (result.answer, job.requests), said)
+            self.assertIn(said, result.failure)
 
     def test_an_unreadable_answer_gives_unknown(self):
-        job = FakeJob("not a check")
-        result = self.part(job).check("is the cabinet open?")
+        result, _ = self.check(FakeJob("not a check"), "is the cabinet open?")
         self.assertEqual(UNKNOWN, result.answer)
         self.assertIn("VlmAnswerError", result.failure)
 
@@ -169,7 +239,6 @@ class TestMockbotVlm(unittest.TestCase):
         self.assertEqual(UNKNOWN, robot.vlm.check("is the door open?").answer)
         robot.vlm.checks["is the door open?"] = YES
         self.assertEqual(YES, robot.vlm.check("is the door open?").answer)
-        robot.vlm.check.assert_called_with("is the door open?")
 
 
 if __name__ == "__main__":
