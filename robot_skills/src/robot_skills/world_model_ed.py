@@ -601,6 +601,12 @@ class ED(RobotPart):
         """
         Detect people in the given color message, depth image aided by the depth camera's camera info
 
+        Each detected person becomes a person entity in ED. Someone not recognised by name lives until the next
+        detection, which replaces them (ED's people plugin removes the unknown people first); a named person stays.
+        Use the entities of a detection before detecting again.
+
+        Example: detect_people(*robot.perception.get_rgb_depth_caminfo()) -> (True, ['3f2a...', 'john'])
+
         :param rgb: Color image
         :type rgb: sensor_msgs/Image
         :param depth: Depth image
