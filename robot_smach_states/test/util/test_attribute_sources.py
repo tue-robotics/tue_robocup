@@ -201,7 +201,7 @@ class TestFilterPeopleWithTheVlm(unittest.TestCase):
                                       attribute_sources=person_attribute_sources(robot))  # fmt: skip
         self.assertEqual(["anna", "carl"], [p.uuid for p in remaining])  # unchecked does not reject
         self.assertEqual(["anna", "bob", "carl"], [c[0][0].uuid for c in robot.vlm.describe.call_args_list])
-        self.assertIsInstance(robot.vlm.describe(person("carl"), {"garment": ["jacket"]}), vlm.Description)
+        self.assertIsInstance(robot.vlm.describe(person("carl"), {"garment": ["jacket"]}), vlm.DescribeResult)
 
 
 if __name__ == "__main__":

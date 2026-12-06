@@ -33,6 +33,7 @@ VlmConfig = namedtuple(
         "context_scale",
         "mark_colour",
         "mark_name",
+        "min_subject_side",
         "min_long_side",
         "jpeg_quality",
     ],
@@ -40,7 +41,7 @@ VlmConfig = namedtuple(
 
 #: The placeholders each template may use
 DESCRIBE_QUESTION_VALUES = ("where", "attributes")
-CHECK_QUESTION_VALUES = ("where", "statement")
+CHECK_QUESTION_VALUES = ("where", "question")
 WHERE_VALUES = ("subject", "Subject", "mark_name")
 
 
@@ -71,6 +72,7 @@ def load_vlm_config(environ=None):
             context_scale=float(views["context_scale"]),
             mark_colour=tuple(int(c) for c in views["mark_colour"]),
             mark_name=str(views["mark_name"]),
+            min_subject_side=int(views["min_subject_side"]),
             min_long_side=int(picture["min_long_side"]),
             jpeg_quality=int(picture["jpeg_quality"]),
         )

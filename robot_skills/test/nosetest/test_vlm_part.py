@@ -16,14 +16,16 @@ from cv_bridge import CvBridge
 from ed.entity import Entity
 from ed.shape import RightPrism
 from geometry_msgs.msg import TransformStamped
+from sensor_msgs.msg import CameraInfo
 
 from robot_skills.test_tools.mock_vlm_config import DESCRIBE_INSTRUCTIONS, mock_vlm_config
 from robot_skills.vlm import UNKNOWN, YES
 from robot_skills.vlm_part import Vlm
 
 GARMENT = {"garment": ("jacket", "shirt", "sweater")}
-#: A 640 x 480 camera with focal length 500, as sensor_msgs/CameraInfo gives it
-CAMERA_INFO = SimpleNamespace(K=[500, 0, 320, 0, 500, 240, 0, 0, 1], width=640, height=480)
+#: A 640 x 480 camera with focal length 500
+CAMERA_INFO = CameraInfo(width=640, height=480, K=[500, 0, 320, 0, 500, 240, 0, 0, 1],
+                         P=[500, 0, 320, 0, 0, 500, 240, 0, 0, 0, 1, 0])  # fmt: skip
 
 
 class FakeJob(object):
@@ -111,42 +113,42 @@ class TestDescribe(VlmPartTest):
 class TestCheck(VlmPartTest):
     ANSWER = {"seen": "One door stands open.", "answer": "yes"}
 
-    def test_a_statement_about_an_entity_shows_its_projected_box_with_its_surroundings(self):
+    def test_a_question_about_an_entity_shows_its_projected_region_with_its_surroundings(self):
         job = FakeJob(self.ANSWER)
-        result = self.part(job).check("the cabinet is open", entity("cabinet-1", "cabinet"))
+        result = self.part(job).check("is the cabinet open?", entity("cabinet-1", "cabinet"))
         self.assertEqual((YES, "One door stands open.", None), (result.answer, result.seen, result.failure))
         self.assertIn("The cabinet is in the middle of the picture.", job.requests[0][1])
         self.tf.lookup_transform.assert_called_once()
         self.assertEqual(("camera_optical", "map"), self.tf.lookup_transform.call_args[0][:2])
 
-    def test_a_statement_without_an_entity_is_about_the_whole_image(self):
+    def test_a_question_without_an_entity_is_about_the_whole_image(self):
         job = FakeJob(self.ANSWER)
-        self.part(job).check("there is a person in the room")
+        self.part(job).check("is there a person in the room?")
         self.assertNotIn("middle of the picture", job.requests[0][1])
         self.tf.lookup_transform.assert_not_called()
 
     def test_an_entity_behind_the_camera_falls_back_to_the_whole_image(self):
         job = FakeJob(self.ANSWER)
-        self.part(job).check("the cabinet is open", entity("cabinet-1", "cabinet", z=-3.0))
+        self.part(job).check("is the cabinet open?", entity("cabinet-1", "cabinet", z=-3.0))
         self.assertNotIn("middle of the picture", job.requests[0][1])
-        self.assertTrue(job.requests[0][1].endswith("Statement: the cabinet is open"))
+        self.assertTrue(job.requests[0][1].endswith("Question: is the cabinet open?"))
 
     def test_an_entity_without_a_transform_falls_back_to_the_whole_image(self):
         self.tf.lookup_transform.side_effect = RuntimeError("extrapolation into the future")
         job = FakeJob(self.ANSWER)
-        self.assertEqual(YES, self.part(job).check("the cabinet is open", entity("cabinet-1", "cabinet")).answer)
+        self.assertEqual(YES, self.part(job).check("is the cabinet open?", entity("cabinet-1", "cabinet")).answer)
         self.assertNotIn("middle of the picture", job.requests[0][1])
 
     def test_without_a_camera_image_nothing_is_asked(self):
         self.perception.get_rgb_depth_caminfo.return_value = (None, None, None)
         job = FakeJob(self.ANSWER)
-        result = self.part(job).check("the cabinet is open")
+        result = self.part(job).check("is the cabinet open?")
         self.assertEqual((UNKNOWN, []), (result.answer, job.requests))
         self.assertIn("no camera image", result.failure)
 
     def test_an_unreadable_answer_gives_unknown(self):
         job = FakeJob("not a check")
-        result = self.part(job).check("the cabinet is open")
+        result = self.part(job).check("is the cabinet open?")
         self.assertEqual(UNKNOWN, result.answer)
         self.assertIn("VlmAnswerError", result.failure)
 
@@ -164,10 +166,10 @@ class TestMockbotVlm(unittest.TestCase):
         robot.vlm.descriptions["person-1"] = {"garment": "jacket"}
         self.assertEqual(("jacket", None), (robot.vlm.describe(person, GARMENT).value("garment"),
                                             robot.vlm.describe(person, GARMENT).failure))  # fmt: skip
-        self.assertEqual(UNKNOWN, robot.vlm.check("the door is open").answer)
-        robot.vlm.checks["the door is open"] = YES
-        self.assertEqual(YES, robot.vlm.check("the door is open").answer)
-        robot.vlm.check.assert_called_with("the door is open")
+        self.assertEqual(UNKNOWN, robot.vlm.check("is the door open?").answer)
+        robot.vlm.checks["is the door open?"] = YES
+        self.assertEqual(YES, robot.vlm.check("is the door open?").answer)
+        robot.vlm.check.assert_called_with("is the door open?")
 
 
 if __name__ == "__main__":

@@ -263,14 +263,14 @@ class Vlm(MockedRobotPart):
     """
     robot.vlm without a model: every answer is UNKNOWN (with a failure), unless a test sets it.
 
-    Example: robot.vlm.descriptions["person-1"] = {"garment": "jacket"}; robot.vlm.checks["the door is open"] = "yes"
+    Example: robot.vlm.descriptions["person-1"] = {"garment": "jacket"}; robot.vlm.checks["is the door open?"] = "yes"
     """
 
     def __init__(self, robot_name, tf_buffer, *args, **kwargs):
         super(Vlm, self).__init__(robot_name, tf_buffer)
         #: entity uuid -> {attribute: value} that describe answers
         self.descriptions = {}
-        #: statement -> YES or NO that check answers
+        #: question -> YES or NO that check answers
         self.checks = {}
         self.describe = mock.MagicMock(side_effect=self._describe)
         self.check = mock.MagicMock(side_effect=self._check)
@@ -278,14 +278,14 @@ class Vlm(MockedRobotPart):
     def _describe(self, entity, attributes, *args, **kwargs):
         set_values = self.descriptions.get(entity.uuid)
         if set_values is None:
-            return vlm.Description.unknown(attributes, "mockbot: no description set for {}".format(entity.uuid))
-        return vlm.Description({name: vlm.AttributeAnswer(set_values.get(name, vlm.UNKNOWN), "")
+            return vlm.DescribeResult.unknown(attributes, "mockbot: no description set for {}".format(entity.uuid))
+        return vlm.DescribeResult({name: vlm.AttributeAnswer(set_values.get(name, vlm.UNKNOWN), "")
                                 for name in attributes})  # fmt: skip
 
-    def _check(self, statement, *args, **kwargs):
-        if statement not in self.checks:
-            return vlm.CheckResult.unknown("mockbot: no answer set for '{}'".format(statement))
-        return vlm.CheckResult(self.checks[statement], "set by the test")
+    def _check(self, question, *args, **kwargs):
+        if question not in self.checks:
+            return vlm.CheckResult.unknown("mockbot: no answer set for '{}'".format(question))
+        return vlm.CheckResult(self.checks[question], "set by the test")
 
 
 class Lights(MockedRobotPart):

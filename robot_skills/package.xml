@@ -31,6 +31,7 @@
   <depend>head_ref_msgs</depend>
   <depend>hmi</depend>
   <depend>hmi_msgs</depend>
+  <depend>image_geometry</depend>
   <depend>llm_client</depend>
   <depend>people_recognition_msgs</depend>
   <depend>picovoice_msgs</depend>
@@ -41,6 +42,7 @@
   <depend>python3-rospkg</depend>
   <depend>rgbd_msgs</depend>
   <depend>rospy</depend>
+  <depend>sensor_msgs</depend>
   <depend>smach</depend>
   <depend>std_srvs</depend>
   <depend>text_to_speech</depend>

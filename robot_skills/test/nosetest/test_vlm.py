@@ -24,15 +24,17 @@ from robot_skills.vlm import (
     VIEWS,
     WHOLE,
     YES,
-    Box,
     VlmAnswerError,
     check,
     describe,
     load_vlm_config,
     make_picture,
+    region,
 )
 from robot_skills.test_tools.mock_vlm_config import CHECK_INSTRUCTIONS, DESCRIBE_INSTRUCTIONS, mock_vlm_config
-from robot_skills.vlm import answers, views
+from robot_skills.vlm import views
+from robot_skills.vlm.check_tool import check_answer_schema
+from robot_skills.vlm.describe_tool import AttributeAnswer, describe_answer_schema, read_describe_answer
 
 PERSON = {
     "gesture": ("waving", "raising_left_arm", "none"),
@@ -40,7 +42,8 @@ PERSON = {
     "garment": ("shirt", "sweater", "t_shirt"),
 }
 MEANINGS = {"garment": "the outermost garment on the upper body"}
-BOX = Box(200, 100, 280, 300)
+BOX = region(200, 100, 280, 300)
+BLUE = (200, 50, 20)
 CONFIG = mock_vlm_config()
 
 
@@ -65,11 +68,16 @@ class FakeJob(object):
         return cv2.imdecode(np.frombuffer(self.calls[-1].images[0], np.uint8), cv2.IMREAD_COLOR)
 
 
-def frame():
-    """A 640 x 480 camera image: grey, with a blue 'person' in BOX"""
+def frame(person=BOX):
+    """A 640 x 480 camera image: grey, with a blue 'person' in the region"""
     image = np.full((480, 640, 3), 128, np.uint8)
-    image[BOX.y_min : BOX.y_max, BOX.x_min : BOX.x_max] = (200, 50, 20)
+    image[person.y_offset : person.y_offset + person.height, person.x_offset : person.x_offset + person.width] = BLUE
     return image
+
+
+def decoded(picture):
+    """The picture a model is shown, as an image"""
+    return cv2.imdecode(np.frombuffer(picture.jpeg, np.uint8), cv2.IMREAD_COLOR)
 
 
 def described(**values):
@@ -86,7 +94,7 @@ class TestDescribe(unittest.TestCase):
         call = job.calls[0]
         self.assertEqual(DESCRIBE_INSTRUCTIONS, call.system_prompt)  # the same for every request: cached
         self.assertEqual(("description", 4.0, 1), (call.schema_name, call.timeout, len(call.images)))
-        self.assertEqual(answers.description_schema(PERSON), call.schema)
+        self.assertEqual(describe_answer_schema(PERSON), call.schema)
         self.assertIn("The picture shows the person.", job.question)
         self.assertIn("- garment (the outermost garment on the upper body): shirt, sweater, t_shirt", job.question)
         self.assertIn("- pose: sitting, standing, lying", job.question)
@@ -103,30 +111,30 @@ class TestDescribe(unittest.TestCase):
         self.assertEqual("", description.answers["pose"].words)
 
     def test_the_schema_allows_exactly_the_values_other_and_unknown(self):
-        schema = answers.description_schema(PERSON)
+        schema = describe_answer_schema(PERSON)
         self.assertEqual(list(PERSON), schema["required"])
         for name, values in PERSON.items():
             self.assertEqual(list(values) + [OTHER, UNKNOWN], schema["properties"][name]["properties"]["value"]["enum"])
 
     def test_lenient_reading(self):
         attributes = {"garment": ("t_shirt",), "pose": ("sitting",), "gesture": ("waving",)}
-        read = answers.read_description(
+        read = read_describe_answer(
             json.dumps({"garment": {"value": "T-Shirt", "words": "x"}, "pose": "sitting", "gesture": {"value": None}}),
             attributes,
         )
-        self.assertEqual(answers.AttributeAnswer("t_shirt", ""), read["garment"])  # words only for other
-        self.assertEqual(answers.AttributeAnswer("sitting", ""), read["pose"])  # a value without its object
-        self.assertEqual(answers.AttributeAnswer(UNKNOWN, ""), read["gesture"])
+        self.assertEqual(AttributeAnswer("t_shirt", ""), read["garment"])  # words only for other
+        self.assertEqual(AttributeAnswer("sitting", ""), read["pose"])  # a value without its object
+        self.assertEqual(AttributeAnswer(UNKNOWN, ""), read["gesture"])
         fenced = "```json\n" + json.dumps(described(pose="sitting")) + "\n```"
-        self.assertEqual("sitting", answers.read_description(fenced, attributes)["pose"].value)
+        self.assertEqual("sitting", read_describe_answer(fenced, attributes)["pose"].value)
 
     def test_a_value_outside_the_list_is_other_with_its_words(self):
-        read = answers.read_description(json.dumps(described(garment="hoodie")), {"garment": ("sweater",)})
-        self.assertEqual(answers.AttributeAnswer(OTHER, "hoodie"), read["garment"])
+        read = read_describe_answer(json.dumps(described(garment="hoodie")), {"garment": ("sweater",)})
+        self.assertEqual(AttributeAnswer(OTHER, "hoodie"), read["garment"])
 
     def test_an_attribute_not_answered_is_unknown_and_extra_ones_are_ignored(self):
-        read = answers.read_description(json.dumps(described(colour="red")), {"pose": ("sitting",)})
-        self.assertEqual({"pose": answers.AttributeAnswer(UNKNOWN, "")}, read)
+        read = read_describe_answer(json.dumps(described(colour="red")), {"pose": ("sitting",)})
+        self.assertEqual({"pose": AttributeAnswer(UNKNOWN, "")}, read)
 
     def test_an_answer_that_is_no_json_object_is_an_error(self):
         for text in ("", "the person sits", "[1, 2]", "null"):
@@ -141,7 +149,17 @@ class TestDescribe(unittest.TestCase):
             describe(job, CONFIG, frame(), PERSON, "the person", BOX, view=WHOLE)
         with self.assertRaises(ValueError):
             describe(job, CONFIG, frame(), PERSON, "the person", None, view=CONTEXT)
+        for values in ("red", (), ["red", 3], ["red", OTHER], ["red", UNKNOWN]):  # A7: lists of words, no answer values
+            with self.assertRaises(ValueError, msg=values):
+                describe(job, CONFIG, frame(), {"colour": values}, "the person", BOX)
         self.assertEqual([], job.calls)
+
+    def test_a_subject_too_small_to_see_is_unknown_without_asking(self):
+        job = FakeJob("{}")
+        result = describe(job, CONFIG, frame(), PERSON, "the person", region(200, 100, 210, 300))  # 10 px wide
+        self.assertEqual(({UNKNOWN}, []), ({result.value(n) for n in PERSON}, job.calls))
+        self.assertIn("10 pixels across", result.failure)
+        self.assertEqual(UNKNOWN, describe(job, CONFIG, frame()[:12, :12], PERSON, "the person").value("pose"))
 
     def test_failures_of_the_model_are_raised(self):
         class Unreachable(Exception):
@@ -156,35 +174,40 @@ class TestDescribe(unittest.TestCase):
 
 
 class TestCheck(unittest.TestCase):
-    def test_sends_the_statement_and_reads_every_answer(self):
+    def test_sends_the_question_and_reads_every_answer(self):
         for given, expected in [("yes", YES), ("No", NO), ("unknown", UNKNOWN), (True, YES), (False, NO),
                                 ("true", YES)]:  # fmt: skip
             job = FakeJob({"seen": "both doors are shut", "answer": given})
-            result = check(job, CONFIG, frame(), " the cabinet is open ", "the cabinet", BOX)
+            result = check(job, CONFIG, frame(), " is the cabinet open? ", "the cabinet", BOX)
             self.assertEqual((expected, "both doors are shut"), (result.answer, result.seen), given)
         self.assertEqual(CHECK_INSTRUCTIONS, job.calls[0].system_prompt)
-        self.assertEqual(("check", answers.check_schema()), (job.calls[0].schema_name, job.calls[0].schema))
-        self.assertTrue(job.question.endswith("Statement: the cabinet is open"))
+        self.assertEqual(("check", check_answer_schema()), (job.calls[0].schema_name, job.calls[0].schema))
+        self.assertTrue(job.question.endswith("Question: is the cabinet open?"))
         self.assertEqual(["seen", "answer"], job.calls[0].schema["required"])  # the model looks before it answers
 
-    def test_default_view_context_with_a_box_whole_without(self):
+    def test_default_view_context_with_a_region_whole_without(self):
         job = FakeJob({"seen": "", "answer": "yes"})
-        check(job, CONFIG, frame(), "the person is sitting", "the person", BOX)
+        check(job, CONFIG, frame(), "is the person sitting?", "the person", BOX)
         self.assertIn("The person is in the middle of the picture.", job.question)
-        check(job, CONFIG, frame(), "there is a coke on the table")
-        self.assertEqual("Statement: there is a coke on the table", job.question)
+        check(job, CONFIG, frame(), "is there a coke on the table?")
+        self.assertEqual("Question: is there a coke on the table?", job.question)
         self.assertEqual((480, 640), job.picture().shape[:2])
 
     def test_an_unreadable_answer_is_an_error(self):
         for answer in ({"seen": "x", "answer": "maybe"}, {"seen": "x"}, "yes"):
             with self.assertRaises(VlmAnswerError, msg=answer):
-                check(FakeJob(answer), CONFIG, frame(), "the door is open")
+                check(FakeJob(answer), CONFIG, frame(), "is the door open?")
 
     def test_wrong_calls_are_refused(self):
         with self.assertRaises(ValueError):
             check(FakeJob("{}"), CONFIG, frame(), "  ")
         with self.assertRaises(ValueError):
-            check(FakeJob("{}"), CONFIG, frame(), "the door is open", box=BOX)  # a box without its subject
+            check(FakeJob("{}"), CONFIG, frame(), "is the door open?", subject_region=BOX)  # a region without a subject
+
+    def test_a_subject_too_small_to_see_is_unknown_without_asking(self):
+        job = FakeJob("{}")
+        result = check(job, CONFIG, frame(), "is the cup red?", "the cup", region(200, 100, 205, 105))
+        self.assertEqual((UNKNOWN, []), (result.answer, job.calls))
 
 
 class TestViews(unittest.TestCase):
@@ -198,48 +221,47 @@ class TestViews(unittest.TestCase):
             self.assertEqual(expected_where[view], picture.where, view)
             self.assertTrue(picture.jpeg.startswith(b"\xff\xd8\xff"), view)
 
-    def test_crop_is_the_box_with_a_margin_enlarged(self):
-        decoded = cv2.imdecode(np.frombuffer(make_picture(CONFIG, frame(), CROP, BOX).jpeg, np.uint8), cv2.IMREAD_COLOR)
-        # box 80 x 200, margin 10 % (8 and 20 px) -> 96 x 240, enlarged to a long side of 448
-        self.assertEqual((448, 179), decoded.shape[:2])
+    def test_crop_is_the_region_with_a_margin_enlarged(self):
+        # region 80 x 200, margin 10 % (8 and 20 px) -> 96 x 240, enlarged to a long side of 448
+        self.assertEqual((448, 179), decoded(make_picture(CONFIG, frame(), CROP, BOX)).shape[:2])
 
-    def test_context_is_twice_the_box_clipped_to_the_image(self):
-        box = views.scale_box(BOX, CONFIG.context_scale, 640, 480)
-        self.assertEqual(Box(160, 0, 320, 400), box)
+    def test_context_is_twice_the_region_and_keeps_the_subject_in_the_middle_at_the_edge(self):
+        at_the_edge = region(0, 100, 80, 300)
+        cut = views.cut_around(frame(at_the_edge), at_the_edge, CONFIG.context_scale, 0)
+        self.assertEqual((400, 160), cut.shape[:2])  # twice as wide and high
+        self.assertEqual((0, 0, 0), tuple(cut[200, 10]))  # padded where it reaches past the image (A6)
+        self.assertEqual(BLUE, tuple(int(c) for c in cut[200, 80]))  # the subject in the middle
 
     def test_marked_draws_a_cyan_box_on_the_whole_image(self):
-        decoded = cv2.imdecode(
-            np.frombuffer(make_picture(CONFIG, frame(), MARKED, BOX).jpeg, np.uint8), cv2.IMREAD_COLOR
-        )
-        self.assertEqual((480, 640), decoded.shape[:2])
-        b, g, r = decoded[BOX.y_min + 1, (BOX.x_min + BOX.x_max) // 2].astype(int)
+        picture = decoded(make_picture(CONFIG, frame(), MARKED, BOX))
+        self.assertEqual((480, 640), picture.shape[:2])
+        b, g, r = picture[BOX.y_offset + 1, BOX.x_offset + BOX.width // 2].astype(int)
         self.assertTrue(b > 200 and g > 200 and r < 60, (b, g, r))
 
     def test_a_large_picture_is_never_made_smaller(self):
         big = np.zeros((1536, 2048, 3), np.uint8)
-        decoded = cv2.imdecode(np.frombuffer(make_picture(CONFIG, big, WHOLE).jpeg, np.uint8), cv2.IMREAD_COLOR)
-        self.assertEqual((1536, 2048), decoded.shape[:2])
+        self.assertEqual((1536, 2048), decoded(make_picture(CONFIG, big, WHOLE)).shape[:2])
 
     def test_an_image_that_is_the_subject(self):
         picture = make_picture(CONFIG, frame()[100:300, 200:280], CROP, None, "the object")
         self.assertEqual("The picture shows the object.", picture.where)
 
-    def test_wrong_views_and_boxes(self):
-        for view, box in [("zoom", BOX), (CONTEXT, None), (MARKED, None), (CROP, Box(700, 10, 800, 20)),
-                          (CROP, Box(10, 10, 10, 20))]:  # fmt: skip
-            with self.assertRaises(ValueError, msg=(view, box)):
-                make_picture(CONFIG, frame(), view, box)
+    def test_wrong_views_and_regions(self):
+        for view, subject_region in [("zoom", BOX), (CONTEXT, None), (MARKED, None), (CROP, region(700, 10, 800, 20)),
+                                     (CROP, region(10, 10, 10, 20))]:  # fmt: skip
+            with self.assertRaises(ValueError, msg=(view, subject_region)):
+                make_picture(CONFIG, frame(), view, subject_region)
         with self.assertRaises(ValueError):
             make_picture(CONFIG, np.zeros((0, 0, 3), np.uint8), WHOLE)
 
 
 BRINGUP_FILES = {
     "vlm.yaml": "views: {crop_margin: 0.1, crop_margin_pixels: 8, context_scale: 2.0, mark_colour: [255, 255, 0], "
-                "mark_name: cyan}\npicture: {min_long_side: 448, jpeg_quality: 90}\n",
+                "mark_name: cyan, min_subject_side: 16}\npicture: {min_long_side: 448, jpeg_quality: 90}\n",
     "vlm_describe.md": "<!-- for the editors -->\n## instructions\nAnswer {{other}} or {{unknown}}.\n"
                        "## question\n{{where}}\n\nAttributes:\n{{attributes}}\n",
     "vlm_check.md": "## instructions\nSay {{unknown}} when you cannot tell.\n## question\n{{where}}\n\n"
-                    "Statement: {{statement}}\n",
+                    "Question: {{question}}\n",
     "vlm_views.md": "## crop\nThe picture shows {{subject}}.\n## context\n{{Subject}} is in the middle.\n"
                     "## marked\n{{Subject}} is inside the {{mark_name}} box.\n",
 }  # fmt: skip
@@ -263,13 +285,13 @@ class TestConfig(unittest.TestCase):
         self.assertEqual("Say unknown when you cannot tell.", config.check.instructions)
         self.assertEqual(mock_vlm_config(describe=config.describe, check=config.check, where=config.where), config)
         job = FakeJob({"seen": "", "answer": "yes"})
-        check(job, config, frame(), "the door is open", "the door", BOX)
-        self.assertEqual("The door is in the middle.\n\nStatement: the door is open", job.question)
+        check(job, config, frame(), "is the door open?", "the door", BOX)
+        self.assertEqual("The door is in the middle.\n\nQuestion: is the door open?", job.question)
 
     def test_a_wrong_file_is_refused(self):
         for name, text in [("vlm.yaml", "views: {}\npicture: {}\n"),
                            ("vlm_describe.md", "## instructions\nLook.\n"),
-                           ("vlm_check.md", BRINGUP_FILES["vlm_check.md"].replace("statement", "statment")),
+                           ("vlm_check.md", BRINGUP_FILES["vlm_check.md"].replace("{{question}}", "{{questoin}}")),
                            ("vlm_views.md", "## crop\nThe picture shows {{subject}}.\n")]:  # fmt: skip
             with self.assertRaises(SettingsError, msg=name):
                 self.load(**{name: text})

@@ -669,6 +669,9 @@ What P4f changes that other code uses, and who uses it (grepped 2026-12-06):
 
 ### 2. The VLM library (U1, U2, U4, U6, U7, U8, U14; A3, A6, A7, A8)
 
+- A region of an image is the ROS standard sensor_msgs/RegionOfInterest everywhere (as perception, people
+  recognition, the ED people plugin and robot_skills.util.image_operations use it), not our own views.Box.
+
 - Per tool: `describe.py` (describe, DescribeResult, describe_answer_schema, its reader), `check.py` (check,
   CheckResult, check_answer_schema, its reader), `views.py`, `projection.py`; no `tools.py`, no prompts in Python.
 - check takes a closed yes/no question (parameter `question`).
@@ -690,6 +693,13 @@ What P4f changes that other code uses, and who uses it (grepped 2026-12-06):
 - Subject named by the shared naming function (A5, U26). `operational` false while the model is unavailable (A9).
 - Tests: a moved and rotated camera with the resulting box (A12), every gap of A13; llm_logs emit and level (A14);
   llm_client claude_code gaps (A13).
+
+- **Reuse ED (the user, 2026-12-06): before writing the entity-box path, reuse what ED has and delete our copies.**
+  Found so far: ED renders world entities into the camera's view (ed_sensor_integration kinect/renderer.cpp with
+  geolib's DepthCamera) for its segmentation, but no service gives an entity's region in an image. Options to decide
+  in area 3: keep projecting the shape's corners in Python with image_geometry.PinholeCameraModel (area 2), or an ED
+  service that returns the entity's rendered region in the current camera image (exact shape, occlusion), reusing ED's
+  renderer. Also reuse ED for the measurement's box and stamp (Q3), and robot_smach_states' look-at and naming (area 5).
 
 ### 4. Attribute sources and FindPeople (U9, U17-U24, Q1, Q2, Q4; B1-B8)
 
@@ -784,3 +794,23 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
     of robot_skills and action_server; in src because another package cannot import a package's test folder); module constants for margins,
     sizes, colours and prompts removed.
   - The TDP figure scripts (uncommitted) pass the config.
+- 2026-12-06, area 2 (the VLM library; reviewed by the user and committed; robot_skills now declares image_geometry
+  and sensor_msgs, which it uses):
+  - One module per tool: `describe_tool.py` (describe, DescribeResult, AttributeAnswer, describe_question,
+    describe_answer_schema, read_describe_answer) and `check_tool.py` (check, CheckResult, check_question,
+    check_answer_schema, read_check_answer); `answers.py` keeps the shared answer values and JSON reading; tools.py and
+    prompts.py removed (the module names avoid a module and a function both called describe).
+  - check takes a yes-or-no question (U8): vlm_check.md, facts' VLM_QUESTIONS ("is the {0} open?"), Mockbot, the sim
+    scenario, llm_measure --question; the photo evaluation's 190 expected checks converted to questions one-to-one
+    (~/data/vlm_eval, backup expected_vlm_answers.statements_backup_2026-12-06.yaml; runs from before have no
+    "question" and drop out of a re-score).
+  - A subject's place is sensor_msgs/RegionOfInterest (views.region builds one), not our own Box.
+  - views: a table of the cuts (CROP, CONTEXT) instead of the if-chain; one `cut_around` instead of grow_box and
+    scale_box; a cut past the image is padded black so the subject stays in the middle (A6); `too_small` with
+    vlm.yaml `min_subject_side: 16` (not measured yet): describe and check answer UNKNOWN without asking (C4); a
+    docstring per view (U7).
+  - projection: image_geometry.PinholeCameraModel (project3dToPixel, the P matrix); our Camera and camera_from_info
+    removed; an empty rounded region is None (A3).
+  - describe refuses value lists that are not non-empty lists of words or that list other/unknown (A7).
+  - Not done here (their areas): the robot part's picture source and fresh image (3), docs and glossary (9), the
+    reruns of the evaluation (11).

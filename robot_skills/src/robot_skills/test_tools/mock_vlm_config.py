@@ -7,7 +7,7 @@ parameters/llm/vlm*). The robot never uses it; tests of describe, check and robo
 from robot_skills.vlm.config import Prompt, VlmConfig
 
 DESCRIBE_INSTRUCTIONS = "Describe the subject."
-CHECK_INSTRUCTIONS = "Check the statement."
+CHECK_INSTRUCTIONS = "Answer the question."
 
 
 def mock_vlm_config(**changes):
@@ -22,7 +22,7 @@ def mock_vlm_config(**changes):
     """
     config = VlmConfig(
         describe=Prompt(DESCRIBE_INSTRUCTIONS, "{{where}}\n\nAttributes:\n{{attributes}}"),
-        check=Prompt(CHECK_INSTRUCTIONS, "{{where}}\n\nStatement: {{statement}}"),
+        check=Prompt(CHECK_INSTRUCTIONS, "{{where}}\n\nQuestion: {{question}}"),
         where={
             "crop": "The picture shows {{subject}}.",
             "context": "{{Subject}} is in the middle of the picture.",
@@ -33,6 +33,7 @@ def mock_vlm_config(**changes):
         context_scale=2.0,
         mark_colour=(255, 255, 0),
         mark_name="cyan",
+        min_subject_side=16,
         min_long_side=448,
         jpeg_quality=90,
     )

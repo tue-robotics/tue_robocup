@@ -1,7 +1,7 @@
 """
 robot.vlm: the robot's questions about what it sees, answered by a vision-language model (LLM_PLANNING_DISCUSSION.md
-37f-37i, 37q). It finds the picture (an entity's own image from ED, or the camera frame with the entity's box) and asks
-robot_skills.vlm's describe or check through llm_client.
+37f-37i, 37q). It finds the picture (an entity's own image from ED, or the camera frame with the entity's region) and
+asks robot_skills.vlm's describe or check through llm_client.
 
 It never raises into a skill: when it cannot ask (no picture, no camera image, no model server) or cannot read the
 answer, every answer is UNKNOWN with the reason in `failure`, and the reason is logged.
@@ -17,7 +17,7 @@ from tf2_kdl import transform_to_kdl
 from robot_skills import vlm
 from robot_skills.robot_part import RobotPart
 from robot_skills.util.llm_logs import forward_llm_client_logs
-from robot_skills.vlm.projection import box_corners, camera_from_info, project_box
+from robot_skills.vlm.projection import box_corners, project_box
 
 #: llm_client's job for the VLM (llm_client.yaml)
 VLM_JOB = "vlm"
@@ -27,10 +27,10 @@ TF_TIMEOUT = 0.5
 
 class Vlm(RobotPart):
     """
-    Describe an entity or check a statement with a vision-language model.
+    Describe an entity, or ask a yes-or-no question about what the camera sees, with a vision-language model.
 
-    Example: robot.vlm.describe(person, {"garment": ["jacket", "shirt", ...]}) -> Description(garment=jacket)
-             robot.vlm.check("the cabinet is open", cabinet) -> CheckResult(yes, 'One door stands open.')
+    Example: robot.vlm.describe(person, {"garment": ["jacket", "shirt", ...]}) -> DescribeResult(garment=jacket)
+             robot.vlm.check("is the cabinet open?", cabinet) -> CheckResult(yes, 'One door stands open.')
     """
 
     def __init__(self, robot_name, tf_buffer, perception, ed, job=None, config=None):
@@ -58,12 +58,13 @@ class Vlm(RobotPart):
         border; ED keeps one for people too, 37q).
 
         :param entity: ed Entity
-        :param attributes: dict attribute -> its values (person_attributes_to_describe(), object_attributes_to_describe())
+        :param attributes: dict attribute -> its values (person_attributes_to_describe(),
+            object_attributes_to_describe())
         :param meanings: dict attribute -> what it means (PERSON_ATTRIBUTE_MEANINGS); None for none
         :param subject: what the entity is, as the prompt names it; default "the person" or "the object" (never its
             type: that would tell the model the answer)
         :param timeout: seconds for the answer; default the job's
-        :return: vlm.Description with an answer for every attribute; all UNKNOWN with `failure` when it could not ask
+        :return: vlm.DescribeResult with an answer for every attribute; all UNKNOWN with `failure` when it could not ask
         """
         if subject is None:
             subject = "the person" if _is_person(entity) else "the object"
@@ -78,38 +79,38 @@ class Vlm(RobotPart):
         rospy.loginfo("VLM describe {}: {}{}".format(entity.uuid, description, _cost(description.completion)))
         return description
 
-    def check(self, statement, entity=None, subject=None, timeout=None):
+    def check(self, question, entity=None, subject=None, timeout=None):
         """
-        Whether a statement holds in the current camera image: about an entity in it (its box projected from ED's
-        shape, shown with its surroundings), or about the whole image.
+        The answer to a yes-or-no question about the current camera image: about an entity in it (its region projected
+        from ED's shape, shown with its surroundings), or about the whole image.
 
-        When the entity's box cannot be shown (behind or mostly outside the image, no shape, no transform), the whole
-        image is asked, and the statement must name the entity ("the cabinet is open"). Looking at the entity first is
+        When the entity's region cannot be shown (behind or mostly outside the image, no shape, no transform), the whole
+        image is asked, and the question must name the entity ("is the cabinet open?"). Looking at the entity first is
         the caller's step.
 
-        :param statement: what should hold, e.g. "the cabinet is open"
-        :param entity: ed Entity the statement is about; None for the whole image
+        :param question: a closed question, e.g. "is the cabinet open?"
+        :param entity: ed Entity the question is about; None for the whole image
         :param subject: what the entity is, as the prompt names it; default "the <its type>", e.g. "the cabinet"
         :param timeout: seconds for the answer; default the job's
         :return: vlm.CheckResult; UNKNOWN with `failure` when it could not ask
         """
         rgb, _, camera_info = self._perception.get_rgb_depth_caminfo()
         if rgb is None or camera_info is None:
-            return self._unknown_check("no camera image for '{}'".format(statement))
+            return self._unknown_check("no camera image for '{}'".format(question))
         image = self._bridge.imgmsg_to_cv2(rgb, "bgr8")
-        box = self._entity_box(entity, rgb, camera_info) if entity is not None else None
+        subject_region = self._entity_region(entity, rgb, camera_info) if entity is not None else None
         if entity is not None and subject is None:
             subject = "the {}".format(str(entity.etype or "object").replace("_", " "))
         try:
             job, config = self._setup()
-            if box is None:
-                result = vlm.check(job, config, image, statement, timeout=timeout)
+            if subject_region is None:
+                result = vlm.check(job, config, image, question, timeout=timeout)
             else:
-                result = vlm.check(job, config, image, statement, subject, box, timeout=timeout)
+                result = vlm.check(job, config, image, question, subject, subject_region, timeout=timeout)
         except Exception as e:  # noqa: B902 llm_client.BackendError, vlm.VlmAnswerError, settings, files: never raise
-            return self._unknown_check("{} for '{}': {}".format(type(e).__name__, statement, e))
+            return self._unknown_check("{} for '{}': {}".format(type(e).__name__, question, e))
         rospy.loginfo("VLM check '{}' ({}): {}{}".format(
-            statement, "whole image" if box is None else "box {}".format(tuple(box)), result,
+            question, "whole image" if subject_region is None else "region {}".format(_corners(subject_region)), result,
             _cost(result.completion)))  # fmt: skip
         return result
 
@@ -131,8 +132,9 @@ class Vlm(RobotPart):
             return None
         return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
 
-    def _entity_box(self, entity, rgb, camera_info):
-        """The entity's shape as a box in the camera image (views.Box), or None when it cannot be shown"""
+    def _entity_region(self, entity, rgb, camera_info):
+        """The entity's shape as a region of the camera image (sensor_msgs/RegionOfInterest), or None when it cannot be
+        shown"""
         shape = getattr(entity, "shape", None)
         if shape is None or entity.pose is None:
             return None
@@ -141,18 +143,18 @@ class Vlm(RobotPart):
                 rgb.header.frame_id, entity.pose.header.frame_id, rgb.header.stamp, rospy.Duration(TF_TIMEOUT)
             )
         except Exception as e:  # noqa: B902 tf2 lookup, connectivity and extrapolation errors
-            rospy.logwarn("VLM: no transform for the box of {}: {}".format(entity.uuid, e))
+            rospy.logwarn("VLM: no transform for the region of {}: {}".format(entity.uuid, e))
             return None
         to_camera = transform_to_kdl(stamped) * entity.pose.frame
         corners = []
         for corner in box_corners(shape.x_min, shape.x_max, shape.y_min, shape.y_max, shape.z_min, shape.z_max):
             point = to_camera * kdl.Vector(*corner)
             corners.append((point.x(), point.y(), point.z()))
-        return project_box(corners, camera_from_info(camera_info))
+        return project_box(corners, camera_info)
 
     def _unknown_description(self, attributes, failure):
         rospy.logwarn("VLM describe: {}".format(failure))
-        return vlm.Description.unknown(attributes, failure)
+        return vlm.DescribeResult.unknown(attributes, failure)
 
     def _unknown_check(self, failure):
         rospy.logwarn("VLM check: {}".format(failure))
@@ -169,3 +171,9 @@ def _cost(completion):
     if completion is None:
         return ""
     return " ({:.1f} s, {})".format(completion.latency, completion.profile)
+
+
+def _corners(subject_region):
+    """A region as (x_min, y_min, x_max, y_max), for the log"""
+    x, y = subject_region.x_offset, subject_region.y_offset
+    return x, y, x + subject_region.width, y + subject_region.height
