@@ -756,20 +756,53 @@ What P4f changes that other code uses, and who uses it (grepped 2026-12-06):
 - tue-ros-dev: the pattern for model-backed parts (part = where the input comes from, never raises; library = the
   model's questions, evaluated offline).
 
-### 10. Last: asking everyone is slow (#27, U10)
+### 9b. Audit gaps (proposed 2026-12-06 after the audit below; agreed by the user 2026-12-10)
+
+The user (2026-12-10): each item comes from P4_REVIEW / this file's findings and is first validated as a real issue in
+the code before it is fixed (the audit is not trusted blindly); every fix validated, with the dev skill (impact list,
+regression tests, no duplication). #27: the user brings other teams' papers; until then only 9b. A search that could
+check nothing gives the planner the reason `not_possible` (option b). U3, B8.7 and C1-optional: recorded and left (the user,
+2026-12-10): U3 in vlm.yaml and llm_model_server.yaml comments, B8.7 in 37k, C1 in 37q and the plugin's comment.
+
+What the audit found open, except what belongs to area 10. Each fix with a test shown to fail without it; shared code
+with its impact list and regression tests first (tue-ros-dev).
+
+- Behaviour: the look reports whether it arrived (one look-at-entity returning a bool, used by the facts; U27, D1b);
+  robot.vlm's default subject from spoken_name (U26, A5); a corrupt picture or internal error is a failure, not a
+  "wrong call" (A8.2); the person picture's margin once, as evaluated, and one JPEG encoding (A10); a minimum for a
+  person's picture (keypoints or size; C4b); the dummy clips near corners (C8b); the sim test restores pose, head and
+  added entities and checks world = map (D9); search time against the find step limit decided and recorded (B4.3);
+  a docstring per view with its evaluation (U7).
+- Tests: the missing ones of A12, A13, B8 (2, 4, 6, 10), C9 and D7 (list in the audit below).
+- Docs: 37l and P4_REVIEW's P4c section match the code.
+- To record and leave unless the user decides otherwise: picture size and JPEG quality with the bringup, not the model
+  (U3); make_sources only for people (B8.7); the full RGBD image per person until the next detection (C1 optional).
+
+
+### 10. Asking everyone is slow (#27, U10), Q2 over the whole sweep, a failed search that could check nothing
 
 To discuss with the user's information on how others solve it, then design.
+
+Also in area 10 (found in the audit): Q2 as agreed, the nearest partly checked person over the whole sweep, not only
+the last view's: needs remembering people by their place in the map within a search, the same as #27.
 
 Also in area 10 (found in area 8; the user, 2026-12-06): a person search that could check nothing (the VLM down)
 fails, and the find action tells the planner "not found", as if nobody fitted. The search reports what it could not
 check, and the find says "I could not check ..." instead. FindPeople has many users (challenges): an impact list of
 every user and regression tests pinning what each relies on, green on the old code, before the change.
 
-### 11. Verification
+### 11. Deep validation (expanded 2026-12-06, the user asked for hard simulation tests)
 
-All suites (robot_skills, robot_smach_states, action_server, llm_client, people_recognition), the gtests (ED people
-plugin, gui server), catkin_lint; the sim test rerun (both sources, the open case); the photo evaluation rerun for check
-(the prompt becomes a question) and for describe with the robot's crop.
+1. CI as GitHub runs it for every changed repo (tue-ci-local), all suites, the gtests, catkin_lint.
+2. An independent review of all P4f changes by fresh reviewers, before P4e.
+3. The photo evaluation rerun: check with questions, describe with the robot's crop; local Qwen and Claude.
+4. Simulation, fresh per run, judged on Gazebo's truth: the VLM scenario with both sources, local and cloud, 3 runs
+   each (the fridge open case); failures on purpose (model server stopped mid-search, slow camera, entity out of view
+   or behind); typed commands end to end (find by garment, a step with the open effect, hand-over naming); 50+ person
+   detections watching ED's entity count and memory (the leak fix); a cancel during an effect check; a challenge that
+   searches without attributes (receptionist or serving drinks) and people detection.
+5. On the real robot later: the rectified image and its camera info, partly hidden people (#30), latency on HERO2,
+   stale frames (#31).
 
 ### Progress
 
@@ -922,3 +955,28 @@ plugin, gui server), catkin_lint; the sim test rerun (both sources, the open cas
   (get_rgb_depth_caminfo can return a frame from before the call; its users listed); P4_REVIEW "P4f as built" (areas
   and commits) instead of the proposal; robot_skills README's VLM section to the current API; tue-ros-dev skill: the
   two layers of a model-backed part.
+
+### Audit of 2026-12-06 (two fresh read-only agents, every finding and sub-item against the code)
+
+Most findings are fixed; what is open, to plan with the user:
+
+- **Behaviour still open:** Q2 takes a partly checked person only from the last view where one was seen (not the
+  nearest over the whole sweep; nobody at the second look -> failed); the look's arrival is ignored (U27/D1b: no
+  look_at_entity -> bool; the projected box is the only guard); robot.vlm's default check subject is "the <etype>", not
+  spoken_name (U26/A5); a corrupt ED picture or any internal ValueError is logged as "wrong call" (A8.2); a person's
+  picture gets ED's margin (10 %, 8 px) and then the crop's margin again, unlike the evaluation, and is JPEG-encoded twice
+  (A10); a one-keypoint person gives a 16 px box that passes min_subject_side 16, no keypoint minimum (C4b); the dummy
+  drops corners nearer than 0.1 m instead of clipping them (C8b); the sim test does not restore the robot's pose, head
+  and the ED entities it added, nor check that the world matches the map (D9); search_timeout 60 s against the find
+  step limit 120 s with Q2's second look, not recorded (B4.3); picture size and JPEG quality are in vlm.yaml, not with
+  the model (U3); no per-view docstrings with their evaluation (U7); make_sources only for people (B8.7); the full RGBD
+  image kept per person until the next detection (C1, optional).
+- **Tests missing:** A12 (tf stamp, a translated camera); A13 (sub-pixel box, super_types person, explicit subject,
+  default subject without type, meanings and timeout passed on, corrupt JPEG, for_job raising, enlarging a small
+  WHOLE/CONTEXT picture, make_picture CONTEXT size, a mostly-outside box at part level, person_attribute_sources from
+  the parameter server); B8.2 (find wires its designator), B8.4, B8.6 (production meanings), B8.10 (failed path); C9
+  (toRgbdImage, a measurement only with a box, a tilted camera, near corners, the K guard); D7 (a failed look; room,
+  -N and type-first naming; more {n} than arguments; an off-centre hull).
+- **Docs:** 37l says the open fact is judged in simulation (not run yet); P4_REVIEW's P4c section still says the old
+  naming and points to P4d.
+- **Deferred on purpose, recorded:** B4.2 and U10 (#27, area 10), D8b, #29, #30.
