@@ -154,6 +154,12 @@ class TestConfiguration(unittest.TestCase):
         self.assertEqual(Judgement(True, []), judgement)
         self.robot.vlm.describe.assert_called_once()
 
+    def test_the_robots_vlm_source_asks_with_what_each_attribute_means(self):
+        """B8: the meanings (e.g. garment = the outermost garment) reach robot.vlm.describe from the configuration"""
+        sources = self.configure({"garment": VLM})
+        judge_attributes(person("p"), {"garment": "jacket"}, sources)
+        self.assertEqual(PERSON_ATTRIBUTE_MEANINGS, self.robot.vlm.describe.call_args[1]["meanings"])
+
     def test_a_mix(self):
         sources = self.configure({"garment": VLM})
         self.assertEqual(

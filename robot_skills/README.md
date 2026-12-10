@@ -53,8 +53,10 @@ On the robot, `robot.vlm` (`vlm_part.Vlm`) finds the picture and asks:
 - `robot.vlm.describe(entity, attributes, meanings)`: from ED's recent picture of the entity (people included: ED's
   people plugin keeps the box of each person's keypoints), else from the current camera image with the entity's shape
   projected into it.
-- `robot.vlm.check(question, entity=None)`: in the current camera image, with the entity's shape projected into it
-  (shown with its surroundings), or about the whole image when no entity is given. An entity it cannot show (out of
+- `robot.vlm.check(question, entity=None, subject=None)`: in the current camera image, with the entity's shape
+  projected into it (shown with its surroundings), or about the whole image when no entity is given. The caller names
+  the entity (`subject`, e.g. "the " + `spoken_name(entity, knowledge)` of robot_smach_states): the part does not name
+  things, and a question about an entity without its name is a wrong call. An entity it cannot show (out of
   view, no shape) gives `unknown`; looking at it first is the caller's step.
 
 It never raises into a skill: when it cannot ask (no picture, no camera image, no model server) or read the answer,

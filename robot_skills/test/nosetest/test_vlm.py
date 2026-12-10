@@ -242,6 +242,26 @@ class TestViews(unittest.TestCase):
         big = np.zeros((1536, 2048, 3), np.uint8)
         self.assertEqual((1536, 2048), decoded(make_picture(CONFIG, big, WHOLE)).shape[:2])
 
+    def test_context_shows_twice_the_region_and_crop_only_its_margin(self):
+        """A13: make_picture's CONTEXT, not only cut_around; a narrow region tells the two cuts apart: 40 x 200 ->
+        context 80 x 400 and crop 56 x 240 (10 %, at least 8 px), both enlarged to a long side of 448"""
+        narrow = region(200, 100, 240, 300)
+        self.assertEqual((448, 90), decoded(make_picture(CONFIG, frame(narrow), CONTEXT, narrow)).shape[:2])
+        self.assertEqual((448, 105), decoded(make_picture(CONFIG, frame(narrow), CROP, narrow)).shape[:2])
+
+    def test_a_small_picture_is_enlarged_in_every_view(self):
+        small = np.full((100, 200, 3), 128, np.uint8)
+        self.assertEqual((224, 448), decoded(make_picture(CONFIG, small, WHOLE)).shape[:2])
+        self.assertEqual((224, 448), decoded(make_picture(CONFIG, small, MARKED, region(50, 20, 150, 80))).shape[:2])
+
+    def test_a_region_of_less_than_a_pixel_is_not_shown(self):
+        """A13: 1 cm at 50 m is a tenth of a pixel: nothing left in whole pixels"""
+        from sensor_msgs.msg import CameraInfo
+        from robot_skills.vlm.projection import box_corners, project_box
+
+        camera = CameraInfo(width=640, height=480, P=[500, 0, 320, 0, 0, 500, 240, 0, 0, 0, 1, 0])
+        self.assertIsNone(project_box(box_corners(-0.005, 0.005, -0.005, 0.005, 50.0, 50.01), camera))
+
     def test_an_image_that_is_the_subject(self):
         picture = make_picture(CONFIG, frame()[100:300, 200:280], CROP, None, "the object")
         self.assertEqual("The picture shows the object.", picture.where)

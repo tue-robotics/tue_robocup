@@ -263,6 +263,10 @@ The ED plugin's gtest: build it outside the workspace, which has testing off (sk
 
 ## P4c: the `open` fact
 
+_Changed in P4f (section "P4f as built"): the fact asks a question ("is the fridge open?"), the entity is named by
+`spoken_name` (type, id or id without -N, only names the environment knows; otherwise unknown), an entity the part
+cannot show is unknown, and the simulation test judges the fridge (area 11)._
+
 ### What it does
 
 The fact `(open ?entity)` has a check in action_server's fact checker (`facts.py`):

@@ -30,6 +30,7 @@ REPOS=(
     people_recognition    # person posture and pointing direction; fixed people in the simulation
     ed_people_recognition # each person keeps their image (keypoint box) for the VLM
     ed_gui_server         # get_entity_info gives the picture's region and time, for the VLM
+    rgbd                  # one public conversion of ROS camera images, used by its client and the people plugin
 )
 
 CHECK_ONLY=false

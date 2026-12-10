@@ -54,5 +54,19 @@ class TestRgbImageAndInfo(unittest.TestCase):
             self.assertEqual((None, None), self.perception.get_rgb_image_and_info(timeout=0.01))
 
 
+class TestPersonAttributeSources(unittest.TestCase):
+    def test_read_from_the_robots_skills_parameters_and_none_without(self):
+        """A13: who judges each person attribute comes from the robot's skills.yaml (/<robot>/skills/...)"""
+        from robot_skills.robot_part import RobotPart
+
+        for params, expected in [({"/hero/skills/person_attribute_sources": {"garment": "vlm"}}, {"garment": "vlm"}),
+                                 ({}, {})]:  # fmt: skip
+            with mock.patch(
+                "rospy.get_param", side_effect=lambda name, default=None: params.get(name, default)
+            ), mock.patch.object(RobotPart, "create_service_client"), mock.patch.object(RobotPart, "create_subscriber"):
+                perception = Perception("hero", mock.Mock(), "/hero/rgb/image_raw", "/hero/projection")
+            self.assertEqual(expected, perception.person_attribute_sources)
+
+
 if __name__ == "__main__":
     unittest.main()

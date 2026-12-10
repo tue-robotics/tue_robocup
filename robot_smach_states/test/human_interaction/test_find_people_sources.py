@@ -84,9 +84,10 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.robot.vlm.descriptions = {"anna": {"garment": "jacket"}, "carl": {"garment": "jacket"}}
         room = Entity("kitchen", "room", "map", kdl.Frame(), None, {"in": BoxVolume(kdl.Vector(1.5, -1, -1),
                       kdl.Vector(5, 1, 3))}, [], rospy.Time(0))  # fmt: skip
-        outcome, found, _ = self.find({"garment": "jacket"}, query_entity_designator=VariableDesignator(room))
+        outcome, found, unchecked = self.find({"garment": "jacket"}, query_entity_designator=VariableDesignator(room))
         self.assertEqual(("found", ["carl", "anna"]), (outcome, found))
         self.assertEqual(["anna", "carl"], self.described())  # B4: bob, in the next room, was not asked
+        self.assertEqual({"anna", "carl"}, set(unchecked))  # B8: and is not in what the search reports
 
 
 class TestPassingTheUncheckedAttributesOn(unittest.TestCase):

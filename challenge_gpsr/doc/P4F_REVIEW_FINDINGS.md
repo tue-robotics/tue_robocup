@@ -779,6 +779,33 @@ with its impact list and regression tests first (tue-ros-dev).
   (U3); make_sources only for people (B8.7); the full RGBD image per person until the next detection (C1 optional).
 
 
+#### 9b step 1: each item checked against the review and the code (2026-12-10)
+
+- Real, to fix: a corrupt ED picture is logged as "wrong call" (A8.2: imdecode gives None, views raise ValueError);
+  check's default subject is "the <etype>" (U26/A5; robot_skills cannot use spoken_name, which is in
+  robot_smach_states, a package above it: design choice for the user); the dummy drops corners nearer than 0.1 m, so
+  the box of a person within ~0.4 m is too small (C8b); the sim test crashes (IndexError) when no model of the objects
+  file is in Gazebo (D9, world = map); 37l says the open fact is judged in simulation (not run yet) and P4_REVIEW's
+  P4c section is unmarked (D11); per-view notes with what the evaluation measured are missing (U7).
+- Not an issue (evidence): the person picture's margin twice (A10): ED's margin turns the keypoints' box into the
+  person's box (the area 6 evaluation used ED's box with its margin: IoU 0.90-0.95 with the expected person boxes),
+  so the robot's crop is the evaluated one (expected box + crop margin); the photos are JPEGs too, so both paths decode
+  and encode once more. The look's arrival ignored (U27/D1b): the picture is taken after the look with the transform
+  at its own stamp, so a look that did not arrive shows the entity where it is, or it is out of view and unknown;
+  pinned by a test (D7). The sim test restoring pose, head and entities (D9): every view places the robot and looks
+  again, and each step uses only what that view found (segmentation ids, a new detection); nothing carries over.
+  Search time against the find step limit (B4.3): the server stops the step at 120 s as `timeout`, an honest
+  outcome; the limits are starting values to tune from logs, so this moves to area 10's measurements (#27).
+- Moved: C4b (a person from one trusted keypoint gets a 16 px picture) to KNOWN_ISSUES #30, the partly hidden people:
+  the minimum needs their photos, not a guess. B8.10 (FindPeople's failed path) to area 10, which changes that path.
+- Tests to add (each checked as missing): A12 (stamp, a translated camera); A13 (sub-pixel box, a person by
+  super_types, explicit subject, meanings and timeout passed on, a corrupt picture, for_job raising, enlarging a small
+  WHOLE/CONTEXT picture, make_picture CONTEXT size, a mostly-outside box at part level, person_attribute_sources from
+  the parameter server); B8.2, B8.4, B8.6; C9 (toRgbdImage and "a measurement only with a box", which need the code
+  moved into a testable function; a tilted camera; near corners; the K guard); D7 (a failed look gives unknown; room,
+  -N and type-first naming; every VLM question has as many {n} as its predicate's arguments). Dropped: A13 "rgb
+  without camera_info" (the new API gives both or neither); D7 "off-centre hull" (pins D8b, deferred on purpose).
+
 ### 10. Asking everyone is slow (#27, U10), Q2 over the whole sweep, a failed search that could check nothing
 
 To discuss with the user's information on how others solve it, then design.
@@ -980,3 +1007,27 @@ Most findings are fixed; what is open, to plan with the user:
 - **Docs:** 37l says the open fact is judged in simulation (not run yet); P4_REVIEW's P4c section still says the old
   naming and points to P4d.
 - **Deferred on purpose, recorded:** B4.2 and U10 (#27, area 10), D8b, #29, #30.
+- 2026-12-10, area 9b (built, waiting for the user's review; nothing committed): robot.vlm check needs the caller's
+  name for an entity (the user chose (a): the part does not name things; Mockbot the same; the sim test names with
+  spoken_name); a corrupt ED picture is a failure, not a "wrong call"; facts refuse a VLM fact with another number of
+  arguments than its question (_argument_count); the dummy cuts box edges at the near plane (_in_front); the sim test
+  stops when Gazebo has none of the scenario's models; per-view numbers in views.py; docs 37l, P4_REVIEW P4c, #30
+  (C4b). Tests, each red without its fix or pinning behaviour: robot_skills test_vlm_part (+9), test_vlm (+3),
+  test_perception (+1); robot_smach_states spoken_name (+3), sources meanings, room map; action_server facts (+2, one
+  test found passing for the wrong reason: a NameError turned into UNKNOWN), find wiring (configuration test);
+  people_recognition near person, tilted camera, uncalibrated camera. Suites: no new failures.
+  Open: the ED plugin's image conversion duplicates rgbd's ClientROSBase::imageCallback (found in 9b): asked the user
+  whether to make one public conversion in rgbd (core library, branch ros1) used by both, before the C9 C++ tests.
+- 2026-12-10, 9b C9 with rgbd (the user chose (a); built, waiting for review): rgbd on a new branch feature/llm (in
+  checkout_llm_branches.sh). Impact list: ClientROSBase::imageCallback, used by rgbd::ClientROS (rgbd::Client's ROS
+  mode) and the ros_to_rgbd nodelet. Pinned first: rgbd test/client_ros_base_gtest.cpp (4 tests: BGR8, 16UC1 mm ->
+  32FC1 m, 32FC1 kept, frame/stamp/camera model, a failed conversion leaves no image, nothing before the camera info),
+  green on the old code (rostest: a NodeHandle needs a master, as rgbd's other client tests). Then one public
+  rgbd::convert(rgb, depth, camera model, Image&) in rgbd/ros/conversions.h, used by imageCallback (same tests green)
+  and by the ED people plugin (its own copy and its cv_bridge dependency removed). ed_people_recognition:
+  personMeasurement (the measurement only with an image and a box) moved into person_image with 2 gtests; the
+  optical-frame flip stays in the plugin (#29, parked). rgbd and the plugin build in the workspace, gtests pass,
+  catkin_lint clean.
+- 2026-12-10, 9b review questions: sim_people's `_in_front` returned cut points computed at 0.1 m that rounding put just
+  under it (39% of random edges), and the caller's depth filter then dropped them. `_in_front` now returns only the
+  points in front, with each cut point's depth set to exactly 0.1 m; regression test (fails without the fix).

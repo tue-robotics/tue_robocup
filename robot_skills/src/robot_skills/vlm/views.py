@@ -2,15 +2,18 @@
 The picture a VLM is shown of a camera image (LLM_PLANNING_DISCUSSION.md 37j). The subject's place in the image is a
 sensor_msgs/RegionOfInterest, as everywhere in the robot's perception.
 
-The views; which one fits a use is measured with the photo evaluation (vlm-evaluation.md), not assumed:
+The views; which one fits a use is measured with the photo evaluation (vlm-evaluation.md), not assumed. The numbers
+are describe's accuracy and check's balanced accuracy on our photos at the robot's resolution, for the robot's model
+(Qwen3.5-4B) and Claude, measured 2026-12-03 (check still with statements; rerun with questions in P4f area 11):
 
 - CROP: the subject's region with a small margin. The model's image encoder spends its patches on the subject:
-  describe's view (the best for describe on our photos).
+  describe's view, the best for describe (describe 0.83, check 0.95; Claude 0.97, 0.99).
 - CONTEXT: the subject's region made larger around the same centre, so the model also sees what is around it (a door
-  in its frame, a person on a chair): check's view for one subject.
+  in its frame, a person on a chair): check's view for one subject (describe 0.75, check 0.95; Claude 0.97, 1.00).
 - MARKED: the whole image with a box drawn around the subject: everything stays visible, the answer is about one
-  subject.
-- WHOLE: the whole image, no subject: for a question about the scene ("is there a cup on the table?").
+  subject (describe 0.75, check 0.94; Claude 0.97, 0.98).
+- WHOLE: the whole image, no subject: for a question about the scene, "is there a cup on the table?" (check 0.90;
+  Claude 0.99).
 
 A cut that reaches past the image is padded black, so the subject stays where the sentence says. A small picture is
 enlarged, never made smaller. The margins, sizes, colours and sentences are the robot's configuration

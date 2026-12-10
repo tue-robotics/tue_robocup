@@ -121,8 +121,31 @@ class TestPeopleRecognitionVerdict(unittest.TestCase):
         self.assertIsNone(self.verdict(None, "garment", "jacket"))
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+class TestSpokenName(unittest.TestCase):
+    """The name the robot says or asks with (spoken_name): only names the environment knows (review D7)"""
+
+    KNOWLEDGE = SimpleNamespace(object_names=["coke", "cup"], object_categories=["drink"],
+                                location_names=["kitchen_cabinet", "fridge"], location_rooms=["kitchen"])
+
+    def name(self, uuid, etype):
+        from robot_smach_states.util.entity_descriptions import spoken_name
+
+        return spoken_name(SimpleNamespace(uuid=uuid, etype=etype), self.KNOWLEDGE)
+
+    def test_the_type_first_then_the_id_then_the_id_without_its_number(self):
+        self.assertEqual("coke", self.name("4235a1c9e0f94c2a", "coke"))  # a segmented object: its type
+        self.assertEqual("kitchen cabinet", self.name("kitchen_cabinet", "furniture"))  # furniture: its id
+        self.assertEqual("cup", self.name("cup-2", ""))  # the number the world model added is not said
+        self.assertEqual("coke", self.name("cup-2", "coke"))  # the type wins over the id
+
+    def test_a_room_is_named_by_its_id(self):
+        self.assertEqual("kitchen", self.name("kitchen", "room"))
+
+    def test_a_name_the_environment_does_not_know_is_none(self):
+        self.assertIsNone(self.name("entry_door", "waypoint"))  # a door: a navigation point, no name to say
+        self.assertIsNone(self.name("4235a1c9e0f94c2a", ""))  # a generated id and no type
+        self.assertIsNone(self.name("living_room-3", "unknown"))
 
 
 class TestPersonAttributesToDescribe(unittest.TestCase):
@@ -165,3 +188,7 @@ class TestObjectAttributesToDescribe(unittest.TestCase):
             attributes = object_attributes_to_describe(load_knowledge("common"))
         self.assertIn("coke", attributes["type"])
         self.assertIn("snack", attributes["category"])
+
+
+if __name__ == "__main__":
+    unittest.main()

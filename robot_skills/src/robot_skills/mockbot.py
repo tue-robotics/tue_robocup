@@ -283,7 +283,9 @@ class Vlm(MockedRobotPart):
         return vlm.DescribeResult({name: vlm.AttributeAnswer(set_values.get(name, vlm.UNKNOWN), "")
                                 for name in attributes})  # fmt: skip
 
-    def _check(self, question, *args, **kwargs):
+    def _check(self, question, entity=None, subject=None, *args, **kwargs):
+        if entity is not None and not subject:  # as the real part: the caller names what it asks about
+            return vlm.CheckResult.unknown("wrong call: a question about {} needs its name".format(entity.uuid))
         if question not in self.checks:
             return vlm.CheckResult.unknown("mockbot: no answer set for '{}'".format(question))
         return vlm.CheckResult(self.checks[question], "set by the test")

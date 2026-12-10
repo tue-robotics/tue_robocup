@@ -60,11 +60,13 @@ def jpeg(height, width):
     return cv2.imencode(".jpg", np.full((height, width, 3), 128, np.uint8))[1].tobytes()
 
 
-def transform(rotation=(0, 0, 0, 1)):
-    """A TransformStamped from map to the camera with this rotation (x, y, z, w) and no translation"""
+def transform(rotation=(0, 0, 0, 1), translation=(0, 0, 0)):
+    """A TransformStamped from map to the camera with this rotation (x, y, z, w) and translation"""
     stamped = TransformStamped()
     q = stamped.transform.rotation
     q.x, q.y, q.z, q.w = rotation
+    t = stamped.transform.translation
+    t.x, t.y, t.z = translation
     return stamped
 
 
@@ -152,6 +154,42 @@ class TestDescribe(VlmPartTest):
         self.assertEqual(UNKNOWN, description.value("garment"))
         self.assertIn("ED is gone", description.failure)
 
+    def test_an_unreadable_picture_of_ed_is_a_failure_not_a_wrong_call(self):
+        """Regression (review A8.2): a corrupt picture was logged as a bug of the caller"""
+        self.ed.get_entity_info.return_value.measurement_image_unmasked = b"not a jpeg"
+        job = FakeJob({})
+        description = self.part(job).describe(entity("person-1", "person"), GARMENT)
+        self.assertEqual((UNKNOWN, []), (description.value("garment"), job.requests))
+        self.assertIn("cannot read ED's picture of person-1", description.failure)
+        self.log["logerr"].assert_not_called()
+
+    def test_the_subject_is_the_callers_name_or_the_person_by_any_of_its_types(self):
+        job = FakeJob({"garment": {"value": "jacket", "words": ""}})
+        self.part(job).describe(entity("person-1", "person"), GARMENT, subject="the guest")
+        guest = Entity(
+            "guest-1", "", "map", kdl.Frame(kdl.Vector(0, 0, 2.0)), Shape(), {}, ["person"], rospy.Time(0)
+        )  # ED typed it only by a super type
+        self.part(job).describe(guest, GARMENT)
+        self.assertIn("The picture shows the guest.", job.requests[0][1])
+        self.assertIn("The picture shows the person.", job.requests[1][1])
+
+    def test_the_meanings_and_the_time_limit_reach_the_model(self):
+        meanings = {"garment": "the outermost garment"}
+        with mock.patch("robot_skills.vlm_part.vlm.describe", wraps=vlm.describe) as tool:
+            self.part(FakeJob({"garment": {"value": "jacket", "words": ""}})).describe(
+                entity("person-1", "person"), GARMENT, meanings, timeout=7.0
+            )
+        self.assertEqual((meanings, 7.0), (tool.call_args[1]["meanings"], tool.call_args[1]["timeout"]))
+
+    def test_a_model_that_cannot_be_set_up_gives_unknown(self):
+        from llm_client import SettingsError
+
+        part = Vlm("hero", self.tf, self.perception, self.ed, config=mock_vlm_config())  # the job made at first use
+        with mock.patch("llm_client.for_job", side_effect=SettingsError("no vlm job in llm_client.yaml")):
+            description = part.describe(entity("person-1", "person"), GARMENT)
+        self.assertEqual(UNKNOWN, description.value("garment"))
+        self.assertIn("no vlm job", description.failure)
+
     def test_a_robot_without_its_vlm_files_gives_unknown_not_an_exception(self):
         part = Vlm("hero", self.tf, self.perception, self.ed, job=FakeJob({}))  # the config from the bringup
         with mock.patch.dict("os.environ", {"ROBOT_BRINGUP_PATH": "/nonexistent_bringup"}):
@@ -163,10 +201,11 @@ class TestDescribe(VlmPartTest):
 class TestCheck(VlmPartTest):
     ANSWER = {"seen": "One door stands open.", "answer": "yes"}
 
-    def check(self, job, question, an_entity=None):
-        """The part's check, and the region it gave the tool (None for the whole image)"""
+    def check(self, job, question, an_entity=None, subject="the cabinet", timeout=None):
+        """The part's check (with the subject's name when it is about an entity), and the region it gave the tool
+        (None for the whole image)"""
         with mock.patch("robot_skills.vlm_part.vlm.check", wraps=vlm.check) as tool:
-            result = self.part(job).check(question, an_entity)
+            result = self.part(job).check(question, an_entity, subject if an_entity else None, timeout)
         shown = tool.call_args[0][5] if tool.called and len(tool.call_args[0]) > 5 else None
         return result, shown and (shown.x_offset, shown.y_offset, shown.width, shown.height)
 
@@ -176,7 +215,25 @@ class TestCheck(VlmPartTest):
         self.assertEqual((YES, "One door stands open.", None), (result.answer, result.seen, result.failure))
         self.assertEqual((245, 15, 150, 450), shown)
         self.assertIn("The cabinet is in the middle of the picture.", job.requests[0][1])
-        self.assertEqual(("camera_optical", "map"), self.tf.lookup_transform.call_args[0][:2])
+        # the transform at the image's own time: where the camera was when it took the picture (A12)
+        self.assertEqual(("camera_optical", "map", self.perception.get_rgb_image_and_info()[0].header.stamp),
+                         self.tf.lookup_transform.call_args[0][:3])  # fmt: skip
+
+    def test_a_question_about_an_entity_needs_its_name_from_the_caller(self):
+        """The part does not name entities (decision of 2026-12-10, review U26): an ED type such as "waypoint" or none
+        gave "The object is in the middle of the picture. Question: is the closet open?"; the caller names it
+        (robot_smach_states spoken_name), else the call is wrong"""
+        job = FakeJob(self.ANSWER)
+        result, _ = self.check(job, "is the closet open?", entity("closet", ""), subject=None)
+        self.assertEqual((UNKNOWN, []), (result.answer, job.requests))
+        self.assertIn("wrong call", result.failure)
+        self.log["logerr"].assert_called_once()
+
+    def test_the_time_limit_reaches_the_model(self):
+        with mock.patch("robot_skills.vlm_part.vlm.check", wraps=vlm.check) as tool:
+            self.part(FakeJob(self.ANSWER)).check("is the cabinet open?", entity("cabinet-1", "cabinet"),
+                                                  "the cabinet", timeout=7.0)  # fmt: skip
+        self.assertEqual(7.0, tool.call_args[1]["timeout"])
 
     def test_the_region_follows_the_camera_transform(self):
         # A12: the camera turned a quarter about its y axis; the cabinet 2 m along map's -x is then in front of it
@@ -184,6 +241,22 @@ class TestCheck(VlmPartTest):
         cabinet = entity("cabinet-1", "cabinet", kdl.Frame(kdl.Vector(-2.0, 0, 0)))
         _, shown = self.check(FakeJob(self.ANSWER), "is the cabinet open?", cabinet)
         self.assertEqual((320, 0, 118, 480), shown)  # x 0..0.4 m at 1.7..2.3 m; y beyond the image clipped
+
+    def test_the_region_follows_a_moved_camera(self):
+        # A12: the map seen from a camera 1 m to the right of its origin: the cabinet in front of the origin appears
+        # 1 m to the left (x -1.3..-0.7 m at 2..2.4 m: pixels -5..174, cut at the image's left edge)
+        self.tf.lookup_transform.return_value = transform(translation=(-1.0, 0, 0))
+        _, shown = self.check(FakeJob(self.ANSWER), "is the cabinet open?", entity("cabinet-1", "cabinet"))
+        self.assertEqual((0, 15, 174, 450), shown)
+
+    def test_an_entity_mostly_outside_the_image_is_unknown(self):
+        # 2 m ahead and 1.6 m to the right: only its left edge is in view, less than half of it
+        job = FakeJob(self.ANSWER)
+        result, _ = self.check(
+            job, "is the cabinet open?", entity("cabinet-1", "cabinet", kdl.Frame(kdl.Vector(1.6, 0, 2.0)))
+        )
+        self.assertEqual((UNKNOWN, []), (result.answer, job.requests))
+        self.assertIn("not in view", result.failure)
 
     def test_a_question_without_an_entity_is_about_the_whole_image(self):
         job = FakeJob(self.ANSWER)
@@ -239,6 +312,11 @@ class TestMockbotVlm(unittest.TestCase):
         self.assertEqual(UNKNOWN, robot.vlm.check("is the door open?").answer)
         robot.vlm.checks["is the door open?"] = YES
         self.assertEqual(YES, robot.vlm.check("is the door open?").answer)
+        door = entity("door-1", "door")
+        self.assertEqual(YES, robot.vlm.check("is the door open?", door, subject="the door").answer)
+        unnamed = robot.vlm.check("is the door open?", door)  # as the real part: the caller names the entity
+        self.assertEqual(UNKNOWN, unnamed.answer)
+        self.assertIn("wrong call", unnamed.failure)
 
 
 if __name__ == "__main__":

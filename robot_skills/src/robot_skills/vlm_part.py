@@ -45,7 +45,11 @@ class Vlm(RobotPart):
     Describe an entity, or ask a yes-or-no question about what the camera sees, with a vision-language model.
 
     Example: robot.vlm.describe(person, {"garment": ["jacket", "shirt", ...]}) -> DescribeResult(garment=jacket)
-             robot.vlm.check("is the cabinet open?", cabinet) -> CheckResult(yes, 'One door stands open.')
+             robot.vlm.check("is the cabinet open?", cabinet, "the cabinet") -> CheckResult(yes, 'One door stands
+             open.')
+
+    The caller names what it asks about (robot_smach_states.util.entity_descriptions.spoken_name): this part takes
+    pictures and asks, it does not name things.
     """
 
     def __init__(self, robot_name, tf_buffer, perception, ed, job=None, config=None):
@@ -100,22 +104,23 @@ class Vlm(RobotPart):
         from ED's shape, shown with its surroundings), or about the whole image. Looking at the entity first is the
         caller's step.
 
-        Example: check("is the cabinet open?", cabinet) -> CheckResult(yes, 'One door stands open.')
+        Example: check("is the cabinet open?", cabinet, "the cabinet") -> CheckResult(yes, 'One door stands open.')
 
         :param question: a closed question, e.g. "is the cabinet open?"
         :param entity: ed Entity the question is about; None for the whole image
-        :param subject: what the entity is, as the prompt names it; default "the <its type>", e.g. "the cabinet"
+        :param subject: the entity's name, as the question names it, e.g. "the cabinet" (spoken_name); needed with an
+            entity: without it the call is wrong (UNKNOWN, logged as an error)
         :param timeout: seconds for the answer; default the job's
         :return: vlm.CheckResult; UNKNOWN with `failure` when it could not ask, also when the entity cannot be shown
         """
 
         def ask():
+            if entity is not None and not subject:
+                raise ValueError("a question about {} needs its name (subject), e.g. from spoken_name".format(
+                    getattr(entity, "uuid", entity)))  # fmt: skip
             job, config = self._setup()
             image, subject_region = self._camera_picture(entity)
-            if entity is None:
-                return vlm.check(job, config, image, question, timeout=timeout)
-            name = subject or "the {}".format(str(entity.etype or "object").replace("_", " "))
-            return vlm.check(job, config, image, question, name, subject_region, timeout=timeout)
+            return vlm.check(job, config, image, question, subject, subject_region, timeout=timeout)
 
         return self._ask("check '{}'".format(question), ask, vlm.CheckResult.unknown)
 
@@ -167,7 +172,10 @@ class Vlm(RobotPart):
         picture = bytes(info.measurement_image_unmasked)
         age = (rospy.Time.now() - info.measurement_stamp).to_sec() if picture else None
         if picture and age <= config.max_picture_age:
-            return cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR), info.measurement_image_roi
+            image = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                raise CannotAsk("cannot read ED's picture of {} ({} bytes)".format(entity.uuid, len(picture)))
+            return image, info.measurement_image_roi
         if not _has_shape(entity):
             raise CannotAsk("ED has no picture of {} of the last {} s, and no shape to find it in the camera image"
                             .format(entity.uuid, config.max_picture_age))  # fmt: skip

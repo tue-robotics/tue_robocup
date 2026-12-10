@@ -441,6 +441,10 @@ limbs get probabilities below 0.2 (then they are dropped as intended) or between
 low for the picture). The check: the person boxes from all keypoints and from the kept ones against the expected boxes,
 as in the table.
 
+The same photos decide the smallest picture of a person (review C4b, 2026-12-10): one trusted keypoint gives a box of
+16 x 16 pixels (the plugin's 8 px margin on every side), which vlm.yaml `min_subject_side: 16` still lets through. A
+minimum number of keypoints or a larger minimum side is to set from these photos, not guessed.
+
 
 ## 31. get_rgb_depth_caminfo can return a frame from before the call
 
