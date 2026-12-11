@@ -84,6 +84,10 @@ class Perception(RobotPart):
         #: you?" before giving up (skills.yaml, people_to_ask_at_most; LLM_PLANNING_DISCUSSION.md 37v); 0: it asks
         #: nobody, so it never takes such a person
         self.people_to_ask_at_most = self.load_param("skills/people_to_ask_at_most", 0)
+        #: Seconds the robot needs to ask one person (drive there, ask, listen): a person search ends this much earlier
+        #: per person it may ask, and the robot asks nobody it has no time left for (skills.yaml,
+        #: seconds_to_ask_a_person; LLM_PLANNING_DISCUSSION.md 37y); 0: no time kept for asking
+        self.seconds_to_ask_a_person = float(self.load_param("skills/seconds_to_ask_a_person", 0.0))
 
     def _image_cb(self, image):
         self._camera_cv.acquire()

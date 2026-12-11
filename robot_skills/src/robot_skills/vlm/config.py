@@ -1,7 +1,7 @@
 """
 The VLM's prompts and picture settings, read from the robot's bringup (<robot>_bringup/parameters/llm/: vlm.yaml,
-vlm_describe.md, vlm_check.md, vlm_views.md), so that the robot and the photo evaluation ask the same, and both are
-changed in one place.
+vlm_describe.md, vlm_check.md, vlm_views.md, vlm_person_questions.md), so that the robot and the photo evaluation ask
+the same, and both are changed in one place.
 """
 
 from collections import namedtuple
@@ -16,6 +16,7 @@ SETTINGS_FILE = "vlm.yaml"
 DESCRIBE_FILE = "vlm_describe.md"
 CHECK_FILE = "vlm_check.md"
 VIEWS_FILE = "vlm_views.md"
+PERSON_QUESTIONS_FILE = "vlm_person_questions.md"
 
 #: A tool's prompt: its instructions (the same for every request) and the template of its question
 Prompt = namedtuple("Prompt", ["instructions", "question"])
@@ -80,6 +81,36 @@ def load_vlm_config(environ=None):
         )
     except (KeyError, TypeError, ValueError) as e:
         raise SettingsError("{} lacks or has a wrong setting: {}".format(SETTINGS_FILE, e))
+
+
+def load_person_questions(attributes, environ=None):
+    """
+    The robot's yes-or-no question about a person for each attribute, from its bringup (LLM_PLANNING_DISCUSSION.md
+    37w); {{value}} is the wanted value as the robot says it.
+
+    Example: load_person_questions(["gesture", "garment"]) -> {"gesture": "Is the person {{value}}?", "garment": "Is the
+        outermost garment on the person's upper body a {{value}}?"}
+
+    :param attributes: the attributes that need a question (robot_smach_states' PERSON_ATTRIBUTES)
+    :param environ: process environment (ROBOT_BRINGUP_PATH), default os.environ
+    :return: dict attribute -> question template
+    :raises llm_client.SettingsError: when the file is missing, or an attribute's question is missing or has another
+        placeholder
+    """
+    questions = prompt_parts(load_prompt(PERSON_QUESTIONS_FILE, environ=environ))
+    for attribute in attributes:
+        _check_template(questions.get(attribute), ("value",), "{} '## {}'".format(PERSON_QUESTIONS_FILE, attribute))
+    return {attribute: questions[attribute] for attribute in attributes}
+
+
+def person_question(template, value):
+    """
+    A question of load_person_questions with the wanted value filled in.
+
+    >>> person_question("Is the person {{value}}?", "raising their left arm")
+    'Is the person raising their left arm?'
+    """
+    return render_prompt(template, {"value": value})
 
 
 def _prompt(text, name, question_values):

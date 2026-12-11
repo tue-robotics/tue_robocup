@@ -3,7 +3,7 @@ Who judges whether a seen person has the attribute values of a description (LLM_
 
 Each person attribute (gesture, pose, clothing colour, garment) is judged by one source, chosen per robot (skills.yaml,
 person_attribute_sources): `people_recognition`, from the people pipeline's tags, posture and shirt colours, or `vlm`,
-robot.vlm describes the person. Every source is an AttributeSource, made by its entry in SOURCES: a new source (face
+robot.vlm checks each attribute of the person with a yes-or-no question, all at once (37w). Every source is an AttributeSource, made by its entry in SOURCES: a new source (face
 recognition) is one class and one line there; the matching (judge_attributes) and its callers do not change.
 
 A verdict per attribute is FITS, DOES_NOT_FIT or UNCHECKED. A source that could not tell (the VLM answered unknown, the
@@ -16,6 +16,7 @@ not tell" (LLM_PLANNING_DISCUSSION.md 37t).
 
 from abc import ABC, abstractmethod
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 
 import rospy
 
@@ -23,13 +24,13 @@ from robot_skills import vlm
 
 from .entity_descriptions import (
     PEOPLE_RECOGNITION_ATTRIBUTES,
-    PERSON_ATTRIBUTE_MEANINGS,
     PERSON_ATTRIBUTES,
     failed_measurements,
     people_recognition_verdict,
-    person_attributes_to_describe,
+    spoken_value,
 )
 
+#: The verdicts: truth values, so that a yes-or-no answer is one (robot_skills.vlm.truth)
 FITS = True
 DOES_NOT_FIT = False
 UNCHECKED = None
@@ -66,12 +67,13 @@ class AttributeSource(ABC):
         """Whether this source can ever judge the attribute (the people pipeline cannot see a garment)"""
 
     @abstractmethod
-    def judge(self, entity, wanted):
+    def judge(self, entity, wanted, timeout=None):
         """
-        The verdict per wanted attribute, all at once (one request per person for a model).
+        The verdict per wanted attribute, all at once.
 
         :param entity: ed Entity of a person
         :param wanted: dict attribute -> value, e.g. {"garment": "jacket"}; only attributes this source can judge
+        :param timeout: seconds the source may take (a model's request); None for its own default
         :return: dict attribute -> FITS, DOES_NOT_FIT or UNCHECKED
         """
 
@@ -84,9 +86,9 @@ class PeopleRecognitionSource(AttributeSource):
     def can_judge(self, attribute):
         return attribute in PEOPLE_RECOGNITION_ATTRIBUTES
 
-    def judge(self, entity, wanted):
+    def judge(self, entity, wanted, timeout=None):
         """
-        A person entity's person_properties decide (none: nothing that could be checked fits).
+        A person entity's person_properties decide (none: nothing that could be checked fits); no time is needed.
 
         :raises PerceptionFailed: when a module of the pipeline failed to measure what an attribute is judged from
             (the colour extractor: shirt_colors), with the verdicts of the other attributes
@@ -102,36 +104,44 @@ class PeopleRecognitionSource(AttributeSource):
 
 class VlmSource(AttributeSource):
     """
-    robot.vlm describes the person, one request for all wanted attributes; an answer equal to the wanted value fits,
-    UNKNOWN (or a failed request) is unchecked, anything else does not fit.
+    robot.vlm checks each wanted attribute of the person with a yes-or-no question about ED's picture of them (37w), the
+    questions at the same time: yes fits, no does not fit, unknown is unchecked; a failed request is unchecked too, and
+    raises PerceptionFailed with the verdicts of the others.
+
+    Example: judge(anna, {"garment": "jacket", "gesture": "waving"}) asks "Is the outermost garment on the person's upper
+        body a jacket?" and "Is the person waving?" -> {"garment": FITS, "gesture": UNCHECKED}
     """
 
     name = "vlm"
 
-    def __init__(self, robot, vocabulary, meanings=None):
+    def __init__(self, robot, questions):
         """
         :param robot: the robot, with its vlm part
-        :param vocabulary: dict attribute -> its values (person_attributes_to_describe())
-        :param meanings: dict attribute -> what it means, for the model (PERSON_ATTRIBUTE_MEANINGS)
+        :param questions: dict attribute -> question template with {{value}} (robot.vlm.person_questions)
         """
         self._robot = robot
-        self._vocabulary = vocabulary
-        self._meanings = meanings
+        self._questions = questions
 
     def can_judge(self, attribute):
-        return attribute in self._vocabulary
+        return attribute in self._questions
 
-    def judge(self, entity, wanted):
-        """:raises PerceptionFailed: when the request failed (description.failure), not for an answer of unknown"""
-        description = self._robot.vlm.describe(entity, {name: self._vocabulary[name] for name in wanted},
-                                               meanings=self._meanings)  # fmt: skip
-        if description.failure:
-            raise PerceptionFailed("the VLM: {}".format(description.failure))
-        verdicts = {}
-        for name, value in wanted.items():
-            answered = description.value(name)
-            verdicts[name] = UNCHECKED if answered == vlm.UNKNOWN else answered == str(value).lower()
+    def judge(self, entity, wanted, timeout=None):
+        """:raises PerceptionFailed: when a request failed (result.failure, also out of time), not for an answer of
+        unknown"""
+        questions = {name: vlm.person_question(self._questions[name], spoken_value(name, value))
+                     for name, value in wanted.items()}  # fmt: skip
+        with ThreadPoolExecutor(max_workers=len(questions)) as pool:
+            answers = dict(zip(questions, pool.map(self._check(entity, timeout), questions.values())))
+        verdicts = {name: vlm.truth(answer.answer) for name, answer in answers.items()}  # yes FITS, unknown UNCHECKED
+        failures = sorted({answer.failure for answer in answers.values() if answer.failure})
+        if failures:
+            raise PerceptionFailed("the VLM: {}".format("; ".join(failures)), verdicts)
         return verdicts
+
+    def _check(self, entity, timeout):
+        """A function that asks robot.vlm one question about the person, as they were seen"""
+        return lambda question: self._robot.vlm.check(question, entity, "the person", timeout=timeout,
+                                                      recent_picture=True)  # fmt: skip
 
 
 def _vlm_source(robot):
@@ -139,7 +149,7 @@ def _vlm_source(robot):
     if not hasattr(robot, "vlm"):
         raise ValueError("The attribute source 'vlm' needs a robot with a vlm part; {} has none".format(
             getattr(robot, "robot_name", "the robot")))  # fmt: skip
-    return VlmSource(robot, person_attributes_to_describe(), PERSON_ATTRIBUTE_MEANINGS)
+    return VlmSource(robot, robot.vlm.person_questions(PERSON_ATTRIBUTES))
 
 
 #: How each source a robot's configuration can name is made: name -> function(robot) -> AttributeSource
@@ -152,10 +162,10 @@ SOURCES = {
 DEFAULT_PERSON_ATTRIBUTE_SOURCES = {name: PeopleRecognitionSource.name for name in PEOPLE_RECOGNITION_ATTRIBUTES}
 
 
-def judge_attributes(entity, attributes, sources):
+def judge_attributes(entity, attributes, sources, timeout=None):
     """
     Whether a person fits the attributes of a description, each attribute judged by its source; each source is asked
-    once for all its attributes (one VLM request per person).
+    once for all its attributes.
 
     Example: judge_attributes(person, {"gesture": "waving", "garment": "jacket"}, {"gesture": vlm_source})
         -> Judgement(fits=True, unchecked=["garment"]) when the VLM sees the person waving: "garment" is not in the
@@ -164,6 +174,7 @@ def judge_attributes(entity, attributes, sources):
     :param entity: ed Entity of a person
     :param attributes: dict attribute -> wanted value; None values are ignored
     :param sources: dict attribute -> AttributeSource
+    :param timeout: seconds each source may take; None for their own defaults
     :return: Judgement; a source that raised PerceptionFailed leaves the attributes it could not judge unchecked,
         with what failed
     """
@@ -179,7 +190,7 @@ def judge_attributes(entity, attributes, sources):
     fits, failures = True, []
     for source, wanted in by_source.values():
         try:
-            verdicts = source.judge(entity, wanted)
+            verdicts = source.judge(entity, wanted, timeout=timeout)
         except PerceptionFailed as e:
             verdicts = {name: e.verdicts.get(name, UNCHECKED) for name in wanted}
             failures.append(str(e))

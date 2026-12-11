@@ -23,7 +23,7 @@ from sensor_msgs.msg import CameraInfo
 
 from robot_skills import vlm
 from robot_skills.test_tools.mock_vlm_config import DESCRIBE_INSTRUCTIONS, mock_vlm_config
-from robot_skills.vlm import UNKNOWN, YES, region
+from robot_skills.vlm import NO, UNKNOWN, YES, region
 from robot_skills.vlm_part import Vlm
 
 GARMENT = {"garment": ("jacket", "shirt", "sweater")}
@@ -219,6 +219,24 @@ class TestCheck(VlmPartTest):
         self.assertEqual(("camera_optical", "map", self.perception.get_rgb_image_and_info()[0].header.stamp),
                          self.tf.lookup_transform.call_args[0][:3])  # fmt: skip
 
+    def test_a_question_about_a_person_as_seen_uses_eds_recent_picture(self):
+        # 37w: a person of the latest detection, asked about after the head turned on
+        job = FakeJob(self.ANSWER)
+        result = self.part(job).check("Is the person waving?", entity("person-1", "person"), "the person",
+                                      recent_picture=True)  # fmt: skip
+        self.assertEqual((YES, None), (result.answer, result.failure))
+        self.ed.get_entity_info.assert_called_once_with("person-1", GetEntityInfoRequest.WHOLE_IMAGE)
+        self.perception.get_rgb_image_and_info.assert_not_called()
+        self.assertIn("The person is in the middle of the picture.", job.requests[0][1])
+
+    def test_the_questions_about_a_person_are_read_once_per_set_of_attributes(self):
+        part = self.part(FakeJob(self.ANSWER))
+        with mock.patch("robot_skills.vlm_part.vlm.load_person_questions",
+                        return_value={"garment": "A {{value}}?"}) as load:  # fmt: skip
+            self.assertEqual({"garment": "A {{value}}?"}, part.person_questions(["garment"]))
+            self.assertEqual({"garment": "A {{value}}?"}, part.person_questions(["garment"]))
+        load.assert_called_once_with(("garment",))
+
     def test_a_question_about_an_entity_needs_its_name_from_the_caller(self):
         """The part does not name entities (decision of 2026-12-10, review U26): an ED type such as "waypoint" or none
         gave "The object is in the middle of the picture. Question: is the closet open?"; the caller names it
@@ -317,6 +335,21 @@ class TestMockbotVlm(unittest.TestCase):
         unnamed = robot.vlm.check("is the door open?", door)  # as the real part: the caller names the entity
         self.assertEqual(UNKNOWN, unnamed.answer)
         self.assertIn("wrong call", unnamed.failure)
+
+    def test_questions_about_a_person_are_answered_from_the_descriptions(self):
+        from robot_skills.mockbot import Mockbot
+
+        robot = Mockbot()
+        person = entity("person-1", "person")
+        question = robot.vlm.person_questions(["gesture"])["gesture"].replace("{{value}}", "raising their left arm")
+        self.assertIsNotNone(robot.vlm.check(question, person, "the person").failure)  # nothing set: as no model
+        robot.vlm.descriptions["person-1"] = {"gesture": "raising_left_arm"}
+        self.assertEqual(YES, robot.vlm.check(question, person, "the person").answer)
+        robot.vlm.descriptions["person-1"] = {"gesture": "pointing_left"}
+        self.assertEqual(NO, robot.vlm.check(question, person, "the person").answer)
+        robot.vlm.descriptions["person-1"] = {}
+        self.assertEqual((UNKNOWN, None), (robot.vlm.check(question, person, "the person").answer,
+                                           robot.vlm.check(question, person, "the person").failure))  # fmt: skip
 
 
 if __name__ == "__main__":

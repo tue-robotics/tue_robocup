@@ -32,6 +32,7 @@
   <exec_depend>python-graphviz-pip</exec_depend>
   <exec_depend>python3-psutil</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
   <exec_depend>python_orocos_kdl</exec_depend>
   <exec_depend>pykdl_ros</exec_depend>
   <exec_depend>tf_conversions</exec_depend>

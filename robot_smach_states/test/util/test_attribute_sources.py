@@ -3,6 +3,7 @@ Tests of the attribute sources (LLM_PLANNING_DISCUSSION.md 37k, 37r, 37s): every
 robot's configuration with its checks at start.
 """
 
+import threading
 import unittest
 from types import SimpleNamespace
 
@@ -23,11 +24,7 @@ from robot_smach_states.util.attribute_sources import (
     person_attribute_sources,
     unjudgeable_attributes,
 )
-from robot_smach_states.util.entity_descriptions import (
-    PERSON_ATTRIBUTE_MEANINGS,
-    PERSON_ATTRIBUTES,
-    person_attributes_to_describe,
-)
+from robot_smach_states.util.entity_descriptions import PERSON_ATTRIBUTES
 
 PEOPLE_RECOGNITION, VLM = PeopleRecognitionSource.name, VlmSource.name
 
@@ -51,7 +48,7 @@ class FixedSource(AttributeSource):
     def can_judge(self, attribute):
         return self.judgeable is None or attribute in self.judgeable
 
-    def judge(self, entity, wanted):
+    def judge(self, entity, wanted, timeout=None):
         self.calls.append(dict(wanted))
         return {name: self.verdicts.get(name, UNCHECKED) for name in wanted}
 
@@ -90,17 +87,20 @@ class TestPeopleRecognitionSource(unittest.TestCase):
 class TestVlmSource(unittest.TestCase):
     def setUp(self):
         self.robot = Mockbot()
-        self.source = VlmSource(self.robot, person_attributes_to_describe())
+        self.source = VlmSource(self.robot, self.robot.vlm.person_questions(PERSON_ATTRIBUTES))
 
-    def test_one_request_for_all_attributes_with_their_lists(self):
+    def asked(self):
+        """The questions robot.vlm.check was asked, with how: [(question, entity uuid, subject, recent_picture)]"""
+        return sorted((c[0][0], c[0][1].uuid, c[0][2], c[1].get("recent_picture"))
+                      for c in self.robot.vlm.check.call_args_list)  # fmt: skip
+
+    def test_one_question_per_attribute_about_the_person_as_seen(self):
+        # 37w: yes-or-no questions with the value as the robot says it, about ED's picture of the person
         self.robot.vlm.descriptions["p"] = {"garment": "jacket", "gesture": "waving"}
         verdicts = self.source.judge(person("p"), {"garment": "jacket", "gesture": "raising_left_arm"})
         self.assertEqual({"garment": FITS, "gesture": DOES_NOT_FIT}, verdicts)
-        self.robot.vlm.describe.assert_called_once()
-        asked = self.robot.vlm.describe.call_args[0][1]
-        self.assertEqual(person_attributes_to_describe()["garment"], asked["garment"])
-        self.assertIn("none", asked["gesture"])  # the VLM may say there is no gesture
-        self.assertEqual({"garment", "gesture"}, set(asked))
+        self.assertEqual([("garment=jacket", "p", "the person", True),
+                          ("gesture=raising their left arm", "p", "the person", True)], self.asked())
 
     def test_an_answer_of_unknown_leaves_the_attribute_unchecked(self):
         self.robot.vlm.descriptions["p"] = {}  # the model answered, and could not tell
@@ -111,19 +111,40 @@ class TestVlmSource(unittest.TestCase):
         with self.assertRaisesRegex(PerceptionFailed, "the VLM: mockbot: no description set for not-set"):
             self.source.judge(person("not-set"), {"garment": "jacket"})
 
-    def test_another_value_or_other_does_not_fit_and_case_does_not_matter(self):
-        self.robot.vlm.descriptions["p"] = {"garment": vlm.OTHER, "gesture": "waving"}
+    def test_a_failed_request_keeps_the_verdicts_of_the_others(self):
+        real_check = self.robot.vlm.check.side_effect
+
+        def check(question, *args, **kwargs):
+            if question.startswith("garment"):
+                return vlm.CheckResult.unknown("timed out")
+            return real_check(question, *args, **kwargs)
+
+        self.robot.vlm.check.side_effect = check
+        self.robot.vlm.descriptions["p"] = {"gesture": "waving"}
+        with self.assertRaises(PerceptionFailed) as failure:
+            self.source.judge(person("p"), {"garment": "jacket", "gesture": "waving"})
+        self.assertEqual("the VLM: timed out", str(failure.exception))
+        self.assertEqual({"garment": UNCHECKED, "gesture": FITS}, failure.exception.verdicts)
+
+    def test_another_value_does_not_fit(self):
+        self.robot.vlm.descriptions["p"] = {"garment": "t_shirt", "gesture": "waving"}
         self.assertEqual({"garment": DOES_NOT_FIT, "gesture": FITS},
-                         self.source.judge(person("p"), {"garment": "jacket", "gesture": "Waving"}))  # fmt: skip
+                         self.source.judge(person("p"), {"garment": "shirt", "gesture": "waving"}))  # fmt: skip
 
-    def test_the_meanings_reach_the_model(self):
-        self.robot.vlm.descriptions["p"] = {}
-        VlmSource(self.robot, person_attributes_to_describe(), PERSON_ATTRIBUTE_MEANINGS).judge(
-            person("p"), {"garment": "jacket"}
-        )
-        self.assertEqual(PERSON_ATTRIBUTE_MEANINGS, self.robot.vlm.describe.call_args[1]["meanings"])
+    def test_the_questions_are_asked_at_the_same_time(self):
+        together = threading.Barrier(2, timeout=5)  # sequential questions would wait here for each other in vain
+        real_check = self.robot.vlm.check.side_effect
 
-    def test_can_judge_every_attribute_of_its_vocabulary(self):
+        def check(*args, **kwargs):
+            together.wait()
+            return real_check(*args, **kwargs)
+
+        self.robot.vlm.check.side_effect = check
+        self.robot.vlm.descriptions["p"] = {"garment": "jacket", "gesture": "waving"}
+        self.assertEqual({"garment": FITS, "gesture": FITS},
+                         self.source.judge(person("p"), {"garment": "jacket", "gesture": "waving"}))  # fmt: skip
+
+    def test_can_judge_every_attribute_with_a_question(self):
         self.assertTrue(all(self.source.can_judge(a) for a in PERSON_ATTRIBUTES))
         self.assertFalse(self.source.can_judge("hair_colour"))
 
@@ -152,7 +173,7 @@ class TestJudgeAttributes(unittest.TestCase):
 
     def test_a_source_whose_perception_failed_leaves_its_attributes_unchecked_and_says_what_failed(self):
         class Failing(FixedSource):
-            def judge(self, entity, wanted):
+            def judge(self, entity, wanted, timeout=None):
                 raise PerceptionFailed("the VLM: no model server")
 
         sources = {"garment": Failing({}), "pose": FixedSource({"pose": FITS})}
@@ -189,7 +210,7 @@ class TestConfiguration(unittest.TestCase):
             {a: s.name for a, s in sources.items()},
         )
 
-    def test_attributes_with_the_same_source_share_it_one_request_per_person(self):
+    def test_attributes_with_the_same_source_share_it(self):
         sources = self.configure({a: VLM for a in PERSON_ATTRIBUTES})
         self.assertEqual({VLM}, {s.name for s in sources.values()})
         self.assertEqual(1, len({id(s) for s in sources.values()}))
@@ -197,13 +218,13 @@ class TestConfiguration(unittest.TestCase):
         judgement = judge_attributes(person("p"), {"pose": "sitting", "garment": "jacket", "gesture": "waving"},
                                      sources)  # fmt: skip
         self.assertEqual(Judgement(True, []), judgement)
-        self.robot.vlm.describe.assert_called_once()
+        self.assertEqual(3, self.robot.vlm.check.call_count)  # one question per attribute, at the same time
 
-    def test_the_robots_vlm_source_asks_with_what_each_attribute_means(self):
-        """B8: the meanings (e.g. garment = the outermost garment) reach robot.vlm.describe from the configuration"""
+    def test_the_robots_vlm_source_asks_the_robots_questions(self):
+        """The questions come from the robot's vlm part (its bringup's vlm_person_questions.md)"""
         sources = self.configure({"garment": VLM})
         judge_attributes(person("p"), {"garment": "jacket"}, sources)
-        self.assertEqual(PERSON_ATTRIBUTE_MEANINGS, self.robot.vlm.describe.call_args[1]["meanings"])
+        self.assertEqual("garment=jacket", self.robot.vlm.check.call_args[0][0])
 
     def test_a_mix(self):
         sources = self.configure({"garment": VLM})

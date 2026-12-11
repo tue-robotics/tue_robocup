@@ -9,12 +9,18 @@ Where the picture comes from:
   projected from its shape (furniture, an old picture);
 - check: the current camera image, with the entity's projected region, or the whole image for a question without an
   entity. A question about an entity that cannot be shown (out of view, no shape) is answered UNKNOWN, never about the
-  whole image instead.
+  whole image instead. With recent_picture, the picture of describe: a person of the latest detection is asked about
+  as they were seen, after the head has turned on.
+
+It can be asked from several threads at once (a person search asks its checks in parallel, 37w); the model server
+answers as many at the same time as it has slots.
 
 It never raises into a skill: when it cannot ask (no picture, no camera image, the entity out of view, no model server)
 or cannot read the answer, every answer is UNKNOWN with the reason in `failure`, and the reason is logged (a wrong call
 as an error). While the model server cannot be reached the part is not operational.
 """
+
+import threading
 
 import cv2
 import numpy as np
@@ -68,6 +74,8 @@ class Vlm(RobotPart):
         self._ed = ed
         self._job = job
         self._config = config
+        self._person_questions = {}  # attributes -> their questions, read once
+        self._setup_lock = threading.Lock()  # the first questions may come from several threads at once
         self._bridge = CvBridge()
         forward_llm_client_logs()
 
@@ -98,7 +106,7 @@ class Vlm(RobotPart):
         return self._ask("describe {}".format(getattr(entity, "uuid", entity)), ask,
                          lambda failure: vlm.DescribeResult.unknown(attributes, failure))  # fmt: skip
 
-    def check(self, question, entity=None, subject=None, timeout=None):
+    def check(self, question, entity=None, subject=None, timeout=None, recent_picture=False):
         """
         The answer to a yes-or-no question about the current camera image: about an entity in it (its region projected
         from ED's shape, shown with its surroundings), or about the whole image. Looking at the entity first is the
@@ -111,6 +119,8 @@ class Vlm(RobotPart):
         :param subject: the entity's name, as the question names it, e.g. "the cabinet" (spoken_name); needed with an
             entity: without it the call is wrong (UNKNOWN, logged as an error)
         :param timeout: seconds for the answer; default the job's
+        :param recent_picture: ask about ED's recent picture of the entity, as describe does (a person of the latest
+            detection), instead of the current camera image
         :return: vlm.CheckResult; UNKNOWN with `failure` when it could not ask, also when the entity cannot be shown
         """
 
@@ -119,7 +129,10 @@ class Vlm(RobotPart):
                 raise ValueError("a question about {} needs its name (subject), e.g. from spoken_name".format(
                     getattr(entity, "uuid", entity)))  # fmt: skip
             job, config = self._setup()
-            image, subject_region = self._camera_picture(entity)
+            if recent_picture and entity is not None:
+                image, subject_region = self._entity_picture(entity, config)
+            else:
+                image, subject_region = self._camera_picture(entity)
             return vlm.check(job, config, image, question, subject, subject_region, timeout=timeout)
 
         return self._ask("check '{}'".format(question), ask, vlm.CheckResult.unknown)
@@ -150,15 +163,32 @@ class Vlm(RobotPart):
         log("VLM {}: {}".format(what, failure))
         return unknown(failure)
 
+    def person_questions(self, attributes):
+        """
+        The robot's yes-or-no question about a person for each attribute (vlm.load_person_questions, its bringup), read
+        once.
+
+        Example: person_questions(["garment"]) -> {"garment": "Is the outermost garment on the person's upper body a
+            {{value}}?"}
+
+        :raises llm_client.SettingsError: when the robot's file lacks a question
+        """
+        key = tuple(sorted(attributes))
+        with self._setup_lock:
+            if key not in self._person_questions:
+                self._person_questions[key] = vlm.load_person_questions(key)
+        return dict(self._person_questions[key])
+
     def _setup(self):
         """The model and the robot's VLM configuration, made at the first question"""
-        if self._job is None:
-            from llm_client import for_job
+        with self._setup_lock:
+            if self._job is None:
+                from llm_client import for_job
 
-            self._job = for_job(VLM_JOB)
-            rospy.loginfo("VLM: {}".format(self._job.describe()))
-        if self._config is None:
-            self._config = vlm.load_vlm_config()
+                self._job = for_job(VLM_JOB)
+                rospy.loginfo("VLM: {}".format(self._job.describe()))
+            if self._config is None:
+                self._config = vlm.load_vlm_config()
         return self._job, self._config
 
     def _entity_picture(self, entity, config):

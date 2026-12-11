@@ -3,11 +3,12 @@ FindPeople on Mockbot:
 
 - without attributes, as every challenge uses it: the people in view within the look distance, in the room when one is
   given, nearest first when asked; the VLM is never asked;
-- with the robot's attribute sources (LLM_PLANNING_DISCUSSION.md 37k, 37r, 37s): every person is described by the
-  VLM, who does not fit is dropped, and the search report has the attributes it could not check per person and what
-  failed in the perception (37t, 37v).
+- with the robot's attribute sources (LLM_PLANNING_DISCUSSION.md 37k, 37r, 37s, 37w): every person is checked by the
+  VLM (one question per attribute), who does not fit is dropped, and the search report has the attributes it could
+  not check per person and what failed in the perception (37t, 37v).
 """
 
+import threading
 import unittest
 from types import SimpleNamespace
 
@@ -19,13 +20,21 @@ from ed.volume import BoxVolume
 from pykdl_ros import FrameStamped
 
 from robot_skills.mockbot import Mockbot
-from robot_smach_states.human_interaction.find_people_in_room import FindFirstPerson, FindPeople, PeopleSearchReport
+from robot_skills.util import deadline as deadline_module
+from robot_skills.util.deadline import Deadline
+from robot_smach_states.human_interaction.find_people_in_room import (
+    FindFirstPerson,
+    FindPeople,
+    PeopleSearchReport,
+    judge_people,
+)
 from robot_smach_states.human_interaction.find_person_in_room import FindPersonInRoom
+from robot_smach_states.util.attribute_sources import AttributeSource
 from robot_smach_states.util.designators import VariableDesignator
 
 
-def person_at(uuid, x):
-    return Entity(uuid, "person", "map", kdl.Frame(kdl.Vector(x, 0, 0)), None, {}, ["person"], rospy.Time(0))
+def person_at(uuid, x, y=0.0):
+    return Entity(uuid, "person", "map", kdl.Frame(kdl.Vector(x, y, 0)), None, {}, ["person"], rospy.Time(0))
 
 
 class PeopleInView(unittest.TestCase):
@@ -57,7 +66,8 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         return outcome, [p.uuid for p in found.resolve() or []], {p.uuid: u for p, u in self.report.people}
 
     def described(self):
-        return sorted(c[0][0].uuid for c in self.robot.vlm.describe.call_args_list)
+        """The people robot.vlm was asked about, one question per attribute"""
+        return sorted(c[0][1].uuid for c in self.robot.vlm.check.call_args_list)
 
     def test_a_confirmed_fit_wins_over_a_nearer_person_who_could_not_be_told(self):
         self.robot.vlm.descriptions = {"anna": {"garment": "jacket"}, "bob": {"garment": "sweater"}}  # carl: unknown
@@ -73,6 +83,24 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.assertEqual(("found", ["carl", "anna"]), (outcome, found))  # nearest first
         self.assertEqual({"carl": ["garment"], "anna": ["garment"]}, unchecked)
         self.assertEqual(3, self.robot.head.look_at_point.call_count)  # both looks, then the look again
+
+    def test_each_person_is_judged_once_per_search(self):
+        # 37x: the same three people in both looks and the look again: each is described once, not three times
+        self.robot.vlm.descriptions = {"bob": {"garment": "sweater"}}  # anna and carl: unknown
+        self.find({"garment": "jacket"})
+        self.assertEqual(["anna", "bob", "carl"], self.described())
+        self.assertEqual(3, self.robot.ed.detect_people.call_count)  # one detection per look
+
+    def test_the_nearest_who_might_fit_over_the_whole_sweep(self):
+        # 37x: carl (nearer) is seen only in the first look, anna only in the second; before, the look again went to
+        # the last look with someone who might fit (anna)
+        self.people = {"carl": person_at("carl", 1.5, 1.0), "anna": person_at("anna", 3.0, -1.0)}
+        self.robot.ed.detect_people = mock.Mock(side_effect=[(True, ["carl"]), (True, ["anna"]), (True, ["carl"])])
+        self.robot.vlm.descriptions = {"carl": {}, "anna": {}}  # nobody's garment could be told
+        outcome, found, _ = self.find({"garment": "jacket"})
+        self.assertEqual(("found", ["carl"]), (outcome, found))
+        looked_at = self.robot.head.look_at_point.call_args[0][0]
+        self.assertEqual((1.5, 1.0, "map"), (looked_at.vector.x(), looked_at.vector.y(), looked_at.header.frame_id))
 
     def test_nobody_fits_when_everyone_was_told_is_not_found(self):
         # pinned before area 10: the search that could check everyone and found no fit stays a plain failure
@@ -111,6 +139,28 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.assertEqual({"bob": ["clothing_color"], "carl": ["clothing_color"]}, unchecked)
         self.assertEqual(["the people pipeline could not measure shirt_colors"], self.report.perception_failures)
 
+    def test_the_search_ends_at_its_deadline_as_not_found_with_its_report(self):
+        # 37y: before the step's time is up; the look in progress asks the model with only the time left
+        now = {"t": 0.0}
+        self.robot.head.wait_for_motion_done.side_effect = lambda *a, **k: now.update(t=now["t"] + 4.0)
+        self.robot.vlm.descriptions = {"bob": {"garment": "sweater"}, "anna": {}, "carl": {}}  # anna, carl might fit
+        deadline = VariableDesignator(Deadline(6.0), resolve_type=Deadline)
+        with mock.patch.object(deadline_module, "robot_time", lambda: now["t"]):
+            outcome, found, _ = self.find({"garment": "jacket"}, deadline_designator=deadline)
+        self.assertEqual(("failed", []), (outcome, found))
+        self.assertEqual(2, self.robot.head.look_at_point.call_count)  # 2 looks of 4 s, no look again after 6 s
+        self.assertEqual(PeopleSearchReport([], []), self.report)
+        self.assertEqual(2.0, self.robot.vlm.check.call_args[1]["timeout"])  # judged at 4 s: 2 s left
+
+    def test_a_stopped_search_reports(self):
+        found = VariableDesignator(resolve_type=[Entity])
+        report = VariableDesignator(PeopleSearchReport([("old", [])], []), resolve_type=PeopleSearchReport)
+        state = FindPeople(self.robot, found_people_designator=found.writeable, attributes={"garment": "jacket"},
+                           search_report_designator=report.writeable)  # fmt: skip
+        state.request_preempt()
+        self.assertEqual("failed", state.execute())
+        self.assertEqual(PeopleSearchReport([], []), report.resolve())
+
     def test_a_people_detector_that_fails_is_a_perception_failure(self):
         self.robot.ed.detect_people = mock.Mock(return_value=(False, []))
         self.assertEqual("failed", self.find({"garment": "jacket"})[0])
@@ -121,7 +171,7 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         outcome, found, unchecked = self.find({"garment": "jacket"})
         self.assertEqual(("found", ["bob", "carl", "anna"]), (outcome, found))
         self.assertEqual({"bob": ["garment"], "carl": ["garment"], "anna": ["garment"]}, unchecked)
-        self.robot.vlm.describe.assert_not_called()
+        self.robot.vlm.check.assert_not_called()
 
     def test_people_outside_the_room_are_not_asked_about(self):
         self.robot.vlm.descriptions = {"anna": {"garment": "jacket"}, "carl": {"garment": "jacket"}}
@@ -131,6 +181,26 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.assertEqual(("found", ["carl", "anna"]), (outcome, found))
         self.assertEqual(["anna", "carl"], self.described())  # B4: bob, in the next room, was not asked
         self.assertEqual({"anna", "carl"}, set(unchecked))  # B8: and is not in what the search reports
+
+
+class TestJudgePeople(unittest.TestCase):
+    def test_the_people_of_a_look_are_judged_at_the_same_time(self):
+        # 37w: the model server answers several requests at once
+        together = threading.Barrier(3, timeout=5)  # people judged one after the other would wait here in vain
+
+        class Waiting(AttributeSource):
+            name = "waiting"
+
+            def can_judge(self, attribute):
+                return True
+
+            def judge(self, entity, wanted, timeout=None):
+                together.wait()
+                return {name: True for name in wanted}
+
+        people = [person_at(name, x) for name, x in (("anna", 3.0), ("bob", 1.0), ("carl", 2.0))]
+        judged = judge_people(people, {"garment": "jacket"}, {"garment": Waiting()})
+        self.assertEqual(["anna", "bob", "carl"], [p.uuid for p, j in judged if j.fits])
 
 
 class TestPassingTheUncheckedAttributesOn(unittest.TestCase):
@@ -162,7 +232,7 @@ class TestFindPeopleWithoutAttributes(PeopleInView):
 
     def test_everyone_in_view_nearest_first(self):
         self.assertEqual(("found", ["bob", "carl", "anna"]), self.find_without_attributes(nearest=True))
-        self.robot.vlm.describe.assert_not_called()
+        self.robot.vlm.check.assert_not_called()
 
     def test_people_beyond_the_look_distance_are_left_out(self):
         self.assertEqual(("found", ["bob", "carl"]), self.find_without_attributes(nearest=True, look_distance=2.5))

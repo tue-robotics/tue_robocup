@@ -4,6 +4,7 @@ from __future__ import absolute_import, print_function
 
 import os
 import random
+import re
 # System
 from collections import defaultdict
 
@@ -255,8 +256,9 @@ class Perception(MockedRobotPart):
         self.get_rgb_image_and_info = AlteredMagicMock()
         #: As skills.yaml's person_attribute_sources; empty: the defaults (a test sets e.g. {"garment": "vlm"})
         self.person_attribute_sources = {}
-        #: As skills.yaml's people_to_ask_at_most
+        #: As skills.yaml's people_to_ask_at_most and seconds_to_ask_a_person
         self.people_to_ask_at_most = 2
+        self.seconds_to_ask_a_person = 45.0
         self.detect_person_3d = AlteredMagicMock()
         self.project_roi = lambda *args, **kwargs: VectorStamped(random_kdl_vector(), rospy.Time(), "map")
         self.locate_handle_client = AlteredMagicMock()
@@ -267,6 +269,10 @@ class Vlm(MockedRobotPart):
     robot.vlm without a model: every answer is UNKNOWN (with a failure), unless a test sets it.
 
     Example: robot.vlm.descriptions["person-1"] = {"garment": "jacket"}; robot.vlm.checks["is the door open?"] = "yes"
+
+    The questions about a person (person_questions) are "<attribute>=<value as said>"; check answers them from the
+    descriptions: yes when the value is the described one (compared by its words: "raising their left arm" is
+    raising_left_arm), no for another value, unknown for an attribute described as unknown or not described.
     """
 
     def __init__(self, robot_name, tf_buffer, *args, **kwargs):
@@ -285,12 +291,35 @@ class Vlm(MockedRobotPart):
         return vlm.DescribeResult({name: vlm.AttributeAnswer(set_values.get(name, vlm.UNKNOWN), "")
                                 for name in attributes})  # fmt: skip
 
+    @staticmethod
+    def person_questions(attributes):
+        return {attribute: attribute + "={{value}}" for attribute in attributes}
+
     def _check(self, question, entity=None, subject=None, *args, **kwargs):
         if entity is not None and not subject:  # as the real part: the caller names what it asks about
             return vlm.CheckResult.unknown("wrong call: a question about {} needs its name".format(entity.uuid))
+        person_question = re.match(r"^(\w+)=(.+)$", question)
+        if entity is not None and person_question:
+            return self._check_person(entity, *person_question.groups())
         if question not in self.checks:
             return vlm.CheckResult.unknown("mockbot: no answer set for '{}'".format(question))
         return vlm.CheckResult(self.checks[question], "set by the test")
+
+    def _check_person(self, entity, attribute, value):
+        """The answer about a person's attribute, from the descriptions set by the test"""
+        described = self.descriptions.get(entity.uuid)
+        if described is None:
+            return vlm.CheckResult.unknown("mockbot: no description set for {}".format(entity.uuid))
+        answer = described.get(attribute, vlm.UNKNOWN)
+        if answer == vlm.UNKNOWN:
+            return vlm.CheckResult(vlm.UNKNOWN, "set by the test")
+        same = _words(answer) == _words(value)
+        return vlm.CheckResult(vlm.YES if same else vlm.NO, "set by the test")
+
+
+def _words(value):
+    """The words of a value, without the ones of how it is said: "pointing to their left" -> {"pointing", "left"}"""
+    return set(re.findall(r"[a-z]+", str(value).lower())) - {"their", "to"}
 
 
 class Lights(MockedRobotPart):

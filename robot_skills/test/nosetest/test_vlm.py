@@ -27,6 +27,7 @@ from robot_skills.vlm import (
     VlmAnswerError,
     check,
     describe,
+    load_person_questions,
     load_vlm_config,
     make_picture,
     region,
@@ -315,6 +316,34 @@ class TestConfig(unittest.TestCase):
                            ("vlm_views.md", "## crop\nThe picture shows {{subject}}.\n")]:  # fmt: skip
             with self.assertRaises(SettingsError, msg=name):
                 self.load(**{name: text})
+
+
+class TestPersonQuestions(unittest.TestCase):
+    """load_person_questions reads one question per attribute from the bringup, and refuses a wrong file at once"""
+
+    def load(self, text, attributes=("gesture", "garment")):
+        bringup = tempfile.TemporaryDirectory()
+        self.addCleanup(bringup.cleanup)
+        folder = Path(bringup.name) / "parameters" / "llm"
+        folder.mkdir(parents=True)
+        (folder / "vlm_person_questions.md").write_text(text)
+        return load_person_questions(attributes, {"ROBOT_BRINGUP_PATH": bringup.name})
+
+    def test_one_question_per_attribute(self):
+        text = (
+            "<!-- comment -->\n## gesture\nIs the person {{value}}?\n\n## garment\nDoes the person wear a {{value}}?\n"
+        )
+        self.assertEqual(
+            {"gesture": "Is the person {{value}}?", "garment": "Does the person wear a {{value}}?"}, self.load(text)
+        )
+
+    def test_a_missing_question_or_placeholder_is_refused(self):
+        for text in (
+            "## gesture\nIs the person {{value}}?\n",
+            "## gesture\nIs the person {{valeu}}?\n## garment\nA?\n",
+        ):
+            with self.assertRaises(SettingsError, msg=text):
+                self.load(text)
 
 
 if __name__ == "__main__":

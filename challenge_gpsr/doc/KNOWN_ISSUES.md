@@ -397,6 +397,11 @@ Ways to make it faster, to measure first: ask only people nearer than the search
 who fits when the nearest is wanted; keep one description per person across the looks of one search; describe the
 people of one image in one request (the marked view).
 
+Addressed in P4f area 10b (2026-12-11, decisions 37w-37y, research in people-search-research.md): yes-or-no checks
+instead of describe, one per attribute, all of a look at once (model server `parallel: 4`); one judgement per person per
+search (PeopleMemory); a search deadline before the step's, keeping time to ask. Batching people into one marked image
+was not taken (open small models lose accuracy). Left: measure on HERO2 (time per look, the GPU total, tok/s) in area 11.
+
 ## 28. In simulation the person's look differs from what the dummy people recognition reports
 
 Found in P4d (2026-12-03). The kitchen person of the impuls simulation is two things: the Gazebo model
@@ -464,3 +469,19 @@ would show it as people detected in the previous view.
 The fix: a frame stamped after the call or nothing (a timeout gives None, None, None, which it already returns
 when it never had a frame), and a slop of the camera's frame period. Before the change: an impact list of the users above, and regression tests of what each
 does with a None frame.
+
+## 32. On the real robot, every new face may stay in the world model
+
+Found in the area 10 research (2026-12-11, people-search-research.md part 3). HERO's face recognition auto-enrols
+every face it does not know under a new random label (`distance_threshold: 1.125` in hero_bringup
+`parameters/world_modeling/face_recognition.yaml`; image_recognition `face_recognizer.py:162-168`). The label becomes
+the person's name, and ED's people plugin uses a name as the entity's id (ed_people_recognition `people_in_world.cpp`
+`addPerson`): such a person is not marked unknown, so `removeUnknownPeople` never removes them. Every new face seen
+would then stay in ED for good, with the camera image of their measurement (about 2 MB), which brings back the growth
+that the leak fix (commit a572b01) stopped for unknown people. In simulation people have no names, so this cannot show
+there.
+
+To check on the real robot (area 11): record a session where HERO detects several different people many times (a
+GPSR find in a room with 3-4 people, repeated), and watch ED's person entities (`rosservice call /hero/ed/simple_query`
+or the GUI) and ED's memory (`top -p <ed pid>`). If they grow with every new face: keep auto-enrolment out of the
+people search (only faces learned by name get a name), or mark auto-enrolled people as unknown in ED.

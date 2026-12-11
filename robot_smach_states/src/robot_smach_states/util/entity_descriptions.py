@@ -225,7 +225,7 @@ PERSON_ATTRIBUTE_MEANINGS = {
 #: The gesture of a person who makes none. A description never asks for it; describing a person may answer it.
 NO_GESTURE = "none"
 
-#: How the robot says each gesture of PERSON_ATTRIBUTES after "who is" (described_person)
+#: How the robot says each gesture of PERSON_ATTRIBUTES after "who is" (spoken_value)
 SPOKEN_GESTURES = {
     "waving": "waving",
     "raising_left_arm": "raising their left arm",
@@ -233,6 +233,21 @@ SPOKEN_GESTURES = {
     "pointing_left": "pointing to their left",
     "pointing_right": "pointing to their right",
 }
+
+
+def spoken_value(attribute, value):
+    """
+    A person attribute's value as the robot says it, in a sentence or a question to the VLM.
+
+    >>> [spoken_value("gesture", "raising_left_arm"), spoken_value("garment", "t_shirt"), spoken_value("pose", "sitting")]
+    ['raising their left arm', 't-shirt', 'sitting']
+
+    :param attribute: an attribute of PERSON_ATTRIBUTES
+    :param value: its value
+    """
+    if attribute == "gesture":
+        return SPOKEN_GESTURES.get(value, str(value).replace("_", " "))
+    return str(value).replace("_", "-")
 
 
 def described_person(attributes):
@@ -246,13 +261,11 @@ def described_person(attributes):
 
     :param attributes: dict attribute -> value (PERSON_ATTRIBUTES); None values are left out
     """
-    clothes = " ".join(str(attributes[name]).replace("_", "-") for name in ("clothing_color", "garment")
+    clothes = " ".join(spoken_value(name, attributes[name]) for name in ("clothing_color", "garment")
                        if attributes.get(name))  # fmt: skip
     if attributes.get("garment"):
         clothes = ("an " if clothes[0] in "aeiou" else "a ") + clothes
-    doing = [str(attributes[name]) for name in ("pose",) if attributes.get(name)]
-    if attributes.get("gesture"):
-        doing.append(SPOKEN_GESTURES.get(attributes["gesture"], str(attributes["gesture"]).replace("_", " ")))
+    doing = [spoken_value(name, attributes[name]) for name in ("pose", "gesture") if attributes.get(name)]
     return "the person" + (" wearing " + clothes if clothes else "") + (" who is " + " and ".join(doing) if doing else "")
 
 

@@ -2,6 +2,7 @@
 # System
 import math
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 
 import numpy as np
@@ -18,7 +19,9 @@ from pykdl_ros import VectorStamped
 from robot_smach_states.designator_iterator import IterateDesignator
 from robot_smach_states.navigation.navigate_to_symbolic import NavigateToRoom
 from robot_smach_states.navigation.navigate_to_waypoint import NavigateToWaypoint
+from robot_skills.util.deadline import Deadline
 from robot_smach_states.util.attribute_sources import judge_attributes, person_attribute_sources
+from .people_memory import PeopleMemory
 from robot_smach_states.world_model.world_model import UpdateDestEntityPoseWithSrcEntity
 
 
@@ -94,10 +97,10 @@ def filter_people(people, properties=None, strict=True, reverse=False):
     return people
 
 
-def judge_people(people, attributes, attribute_sources):
+def judge_people(people, attributes, attribute_sources, timeout=None):
     """
     Every person judged against the attributes of a description, each attribute by its source; every person is asked
-    about (37r).
+    about (37r), all at the same time (37w: the model server answers several requests at once).
 
     Example: judge_people([anna, bob], {"garment": "jacket"}, {"garment": vlm_source}) ->
         [(anna, Judgement(fits=True, unchecked=[])), (bob, Judgement(fits=False, unchecked=[]))]
@@ -105,16 +108,19 @@ def judge_people(people, attributes, attribute_sources):
     :param people: person entities
     :param attributes: dict attribute -> value of a description, see PERSON_ATTRIBUTES
     :param attribute_sources: dict attribute -> AttributeSource (attribute_sources.person_attribute_sources)
+    :param timeout: seconds the judging may take (each request); None for the sources' defaults
     :return: list of (person, attribute_sources.Judgement), in the order of people
     """
-    judged = []
-    for person in people:
-        judgement = judge_attributes(person, attributes, attribute_sources)
+    if not people:
+        return []
+    with ThreadPoolExecutor(max_workers=len(people)) as pool:
+        judgements = list(pool.map(lambda person: judge_attributes(person, attributes, attribute_sources, timeout),
+                                   people))  # fmt: skip
+    for person, judgement in zip(people, judgements):
         rospy.loginfo("{} {} the attributes {}{}".format(
             person.uuid, "fits" if judgement.fits else "does not fit", attributes,
             " (unchecked: {})".format(", ".join(judgement.unchecked)) if judgement.unchecked else ""))  # fmt: skip
-        judged.append((person, judgement))
-    return judged
+    return list(zip(people, judgements))
 
 
 class FindPeople(smach.State):
@@ -139,7 +145,7 @@ class FindPeople(smach.State):
                  found_people_designator=None, look_distance=10.0, speak=False,
                  strict=True, reverse=False, nearest=False, attempts=1, search_timeout=60,
                  look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None, attribute_sources=None,
-                 search_report_designator=None):
+                 search_report_designator=None, deadline_designator=None):
         """
         Initialization method
 
@@ -179,14 +185,19 @@ class FindPeople(smach.State):
         :param look_steps: (int) (default: 8) How many steps does it take in that range
         :param attributes: (dict) (default: None) attributes of a description the people must fit, e.g.
             {'gesture': 'waving'}, each judged by its source; who does not fit is left out. The search ends at the
-            first look with someone of whom every attribute a source can judge was told (confirmed). When nobody was
-            confirmed in the whole search, it looks again where someone might fit (some attributes could not be
-            told, also when nothing could) and gives those people, with what could not be checked of them in the
-            search report: the caller must not take them on a guess (37v: the find action asks them).
+            first look with someone of whom every attribute a source can judge was told (confirmed). Each person is
+            judged once per search: people seen in several looks are linked by their place in the map (PeopleMemory,
+            37x). When nobody was confirmed in the whole search, it looks again at the nearest person who might fit
+            (some attributes could not be told, also when nothing could) and gives the people there who might fit,
+            with what could not be checked of them in the search report: the caller must not take them on a guess
+            (37v: the find action asks them).
         :param attribute_sources: (dict) (default: None) attribute -> AttributeSource that judges it; None for the
             robot's configured sources (robot_smach_states.util.attribute_sources.person_attribute_sources)
         :param search_report_designator: (default: None) writeable designator of a PeopleSearchReport, written at the
-            end of the search, found or not
+            end of the search, found, not found or stopped
+        :param deadline_designator: (default: None) designator of the robot_skills.util.deadline.Deadline by which the
+            search must end, read when it starts (37y): it ends then as not found, before the step's time is up, and no
+            request to a model runs past it; None: only search_timeout
         :raises ValueError: when the robot's configuration names an unknown source or attribute
         """
         smach.State.__init__(self, outcomes=['found', 'failed'])
@@ -211,6 +222,9 @@ class FindPeople(smach.State):
         self._attempts = attempts
 
         self._search_timeout = search_timeout
+        if deadline_designator:
+            ds.check_type(deadline_designator, Deadline)
+        self._deadline_designator = deadline_designator
 
         self._look_angles = np.flip(np.linspace(look_range[0], look_range[1], look_steps))
 
@@ -247,6 +261,8 @@ class FindPeople(smach.State):
                 block=False)
 
         start_time = rospy.Time.now()
+        self._deadline = Deadline.in_seconds(self._search_timeout).or_sooner(
+            self._deadline_designator.resolve() if self._deadline_designator else None)
 
         head_goals = [VectorStamped.from_xyz(x=self._look_distance * math.cos(angle),
                                              y=self._look_distance * math.sin(angle),
@@ -257,12 +273,12 @@ class FindPeople(smach.State):
 
         i = 0
         attempts = 0
-        partly = None  # the look of the latest person who might fit: some attributes could not be told
         self._perception_failures = []
+        self._memory = PeopleMemory()
 
-        while not rospy.is_shutdown() and attempts < self._attempts and (rospy.Time.now() - start_time).to_sec() < self._search_timeout:
+        while not rospy.is_shutdown() and attempts < self._attempts and not self._deadline.passed():
             if self.preempt_requested():
-                return 'failed'
+                return self._stopped()
 
             head_goal = head_goals[i]
             i += 1
@@ -270,17 +286,21 @@ class FindPeople(smach.State):
                 i = 0
                 attempts += 1
 
-            confirmed, partly_checked = self._judged(self._people_in_view(head_goal))
+            confirmed, _ = self._judged(self._seen(self._people_in_view(head_goal)))
             if confirmed:
                 return self._found(confirmed, person_label)
-            if partly_checked:
-                partly = head_goal
             rospy.logwarn("Could not find people meeting the requirements")
 
-        if partly is not None:
-            # Nobody fitted for certain in the whole search; look again where someone might (the people seen then
-            # are no longer in the world model: each detection replaces the unknown people of the one before)
-            confirmed, partly_checked = self._judged(self._people_in_view(partly))
+        # Nobody fitted for certain in the whole search. Look again at the nearest person who might (the people of
+        # earlier looks are no longer in the world model: each detection replaces the unknown people of the one
+        # before); who is seen again keeps their judgement, so nobody is judged twice
+        for person in self._might_fit():
+            if self.preempt_requested():
+                return self._stopped()
+            if self._deadline.passed():
+                rospy.logwarn("No time left to look again at who might fit")
+                break
+            confirmed, partly_checked = self._judged(self._seen(self._people_in_view(person.entity.pose)))
             if confirmed or partly_checked:
                 return self._found(confirmed or partly_checked, person_label)
 
@@ -291,23 +311,27 @@ class FindPeople(smach.State):
         return 'failed'
 
     def _people_in_view(self, head_goal):
-        """The people the robot sees when it looks at head_goal: within the look distance, with the properties, in
-        the room (query_entity_designator) when one is given"""
+        """
+        The people the robot sees when it looks at head_goal: within the look distance, with the properties, in the
+        room (query_entity_designator) when one is given. One detection: a second one would replace the unknown
+        people of the first (ED's people plugin).
+
+        :param head_goal: VectorStamped to look at, or a person's FrameStamped pose (their position)
+        """
+        if not isinstance(head_goal, VectorStamped):
+            head_goal = VectorStamped(head_goal.frame.p, head_goal.header.stamp, head_goal.header.frame_id)
         self._robot.head.look_at_point(head_goal)
         self._robot.head.wait_for_motion_done()
 
         found_people_ids = []
-        for _ in range(2):  # TODO: parametrize
-            self._image_data = self._robot.perception.get_rgb_depth_caminfo()
-            if self._image_data:
-                success, found_ids = self._robot.ed.detect_people(*self._image_data)
-                if not success:
-                    self._perception_failed("the people detector")
-            else:
-                rospy.logwarn("Could not get_rgb_depth_caminfo")
-                self._perception_failed("no camera image")
-                success, found_ids = False, []
-            found_people_ids += found_ids
+        self._image_data = self._robot.perception.get_rgb_depth_caminfo()
+        if self._image_data:
+            success, found_people_ids = self._robot.ed.detect_people(*self._image_data)
+            if not success:
+                self._perception_failed("the people detector")
+        else:
+            rospy.logwarn("Could not get_rgb_depth_caminfo")
+            self._perception_failed("no camera image")
 
         # Use only unique IDs in the odd case ED sees the same people twice
         found_people = [self._robot.ed.get_entity(eid) for eid in set(found_people_ids)]
@@ -345,27 +369,57 @@ class FindPeople(smach.State):
             rospy.logwarn("FindPeople: perception failed: {}".format(failure))
             self._perception_failures.append(failure)
 
-    def _judged(self, people):
+    def _stopped(self):
+        """The search was asked to stop: it reports what it has (nobody found) and fails"""
+        self._report([])
+        return 'failed'
+
+    def _seen(self, people):
+        """The remembered person of each person of a detection (PeopleMemory): the same person as in an earlier look
+        keeps their judgement"""
+        return self._memory.see(people, rospy.Time.now().to_sec())
+
+    def _judged(self, remembered):
         """
         The people who fit the attributes, each with the attributes left unchecked, in two groups: confirmed (every
         attribute a source can judge was told) and partly checked (some could not be told). Without attributes
-        everyone is confirmed. What failed in the perception while judging is kept for the report.
+        everyone is confirmed. Only who was not judged before in this search is judged; what failed in the perception
+        while judging is kept for the report.
 
         Example: "in a jacket": anna in a jacket, bob in a sweater, carl seated behind a table ->
             ([(anna, [])], [(carl, ["garment"])])
+
+        :param remembered: list of people_memory.RememberedPerson
         """
         if not self._attributes:
-            return [(person, []) for person in people], []
+            return [(person.entity, []) for person in remembered], []
+        new = [person for person in remembered if person.judgement is None]
+        timeout = self._deadline.timeout(at_least=1.0)
+        for person, (_, judgement) in zip(new, judge_people([p.entity for p in new], self._attributes,
+                                                            self._attribute_sources, timeout)):  # fmt: skip
+            person.judgement = judgement
+            for failure in judgement.failures:
+                self._perception_failed(failure)
+        confirmed, partly = [], []
+        for person in remembered:
+            if person.judgement.fits:
+                (partly if self._partly_checked(person.judgement) else confirmed).append(
+                    (person.entity, person.judgement.unchecked))
+        return confirmed, partly
+
+    def _partly_checked(self, judgement):
+        """Whether some attribute that a source can judge could not be told of the person"""
         judgeable = {name for name, value in self._attributes.items()
                      if value is not None and name in self._attribute_sources
                      and self._attribute_sources[name].can_judge(name)}  # fmt: skip
-        confirmed, partly = [], []
-        for person, judgement in judge_people(people, self._attributes, self._attribute_sources):
-            for failure in judgement.failures:
-                self._perception_failed(failure)
-            if judgement.fits:
-                (partly if judgeable & set(judgement.unchecked) else confirmed).append((person, judgement.unchecked))
-        return confirmed, partly
+        return bool(judgeable & set(judgement.unchecked))
+
+    def _might_fit(self):
+        """The people of the whole search who might fit (fitting, partly checked), the nearest first"""
+        robot_pose = self._robot.base.get_location()
+        might = [person for person in self._memory.people
+                 if person.judgement is not None and person.judgement.fits and self._partly_checked(person.judgement)]
+        return sorted(might, key=lambda p: (p.entity.pose.frame.p - robot_pose.frame.p).Norm())
 
     def _found(self, people, person_label):
         """Write the people found, those with the fewest unchecked attributes first, then (nearest) the nearest"""
@@ -413,7 +467,8 @@ class FindFirstPerson(smach.StateMachine):
                  look_range=(-np.pi/2, np.pi/2),
                  look_steps=8,
                  attributes=None,
-                 search_report_designator=None):
+                 search_report_designator=None,
+                 deadline_designator=None):
         """
         Initialization method
 
@@ -451,6 +506,7 @@ class FindFirstPerson(smach.StateMachine):
         :param attributes: (dict) (default: None) attributes of a description the person must fit, e.g.
             {'gesture': 'waving'}, each judged by the robot's source for it (robot_smach_states.util.attribute_sources)
         :param search_report_designator: (default: None) see FindPeople
+        :param deadline_designator: (default: None) see FindPeople
         """
         super(FindFirstPerson, self).__init__(outcomes=["found", "failed"])
         ds.is_writeable(found_person_designator)
@@ -475,7 +531,8 @@ class FindFirstPerson(smach.StateMachine):
                          look_range=look_range,
                          look_steps=look_steps,
                          attributes=attributes,
-                         search_report_designator=search_report_designator),
+                         search_report_designator=search_report_designator,
+                         deadline_designator=deadline_designator),
                      transitions={
                          'found': 'GET_FIRST_ITERATE',
                          'failed': 'failed'

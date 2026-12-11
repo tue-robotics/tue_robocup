@@ -14,6 +14,16 @@ YES = "yes"
 NO = "no"
 
 
+def truth(answer):
+    """
+    A check's answer as a truth value: True for yes, False for no, None when the model could not tell (unknown).
+
+    >>> truth("yes"), truth("no"), truth("unknown")
+    (True, False, None)
+    """
+    return {YES: True, NO: False}.get(answer)
+
+
 class VlmAnswerError(ValueError):
     """A model's answer that is no JSON object, or not of the shape that was asked for"""
 

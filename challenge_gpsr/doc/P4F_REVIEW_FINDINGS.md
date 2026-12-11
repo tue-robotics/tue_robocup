@@ -833,8 +833,15 @@ every user and regression tests pinning what each relies on, green on the old co
    nobody says yes: `perception_failed` with the VLM's failure); a find in a room where one place has no such object
    and another cannot be looked at (the per-place result, the sentences, the planner's next plan: only the failed
    place again); a find by clothing colour with the people_recognition source and a world person whose colour
-   extractor failed (`failed_properties: [shirt_colors]` in the objects file): HERO asks them.
-5. On the real robot later: the rectified image and its camera info, partly hidden people (#30), latency on HERO2,
+   extractor failed (`failed_properties: [shirt_colors]` in the objects file): HERO asks them. Area 10b: a person seen
+   in several looks is judged once and the nearest who might fit over the whole sweep is chosen (PeopleMemory's gate
+   against Gazebo's truth); a search that ends at its deadline with time to ask; the time to ask a person
+   (seconds_to_ask_a_person) measured.
+3b. The photo evaluation with the robot's own person questions (hero_bringup vlm_person_questions.md, 37w): the checks
+   of the robot, with several people per photo; then the questions' wording tuned if needed.
+5. On the real robot later: every new face kept in ED by face auto-enrolment, the possible leak (#32, the user asked
+   to list it, 2026-12-11); HERO2's GPU total with the model server at parallel 4, context 65536 (37w), and the time
+   per look; the rectified image and its camera info, partly hidden people (#30), latency on HERO2,
    stale frames (#31).
 
 ### Progress
@@ -1094,3 +1101,61 @@ Most findings are fixed; what is open, to plan with the user:
     setup (as people_recognition_3d) and tests of the colour step. Pins green on the old code (ed_python person data,
     a shirt with no colour does not fit); every new rule caught by a test (mutation).
   - Checked: ED's YAML writer writes the list strings raw, so ed_python gets real lists (not a string of a list).
+- 2026-12-11, area 10a committed (not pushed): ed_sensor_integration 7de3758, people_recognition ebbdadd,
+  ed_people_recognition f60f3e3 (the list helper moved unchanged, after the user asked about reuse), ed_python 87216e8,
+  tue_robocup 4328f4b3e, action_server 2f657a0, conversation_engine 2ce9d61, hero_bringup cfa2115, hero_description
+  2c2168b. Left in area 10: B8.10 is done by 10a (FindPeople's failed path writes the report: tests
+  test_no_camera_image_is_a_perception_failure, test_a_failed_search_leaves_the_found_people_as_they_were); B4.3 (search
+  time against the 120 s step limit) is part of #27's measurements; #27 and Q2 wait for the user's papers of other
+  teams.
+- 2026-12-11, area 10b agreed (decisions 37w, 37x, 37y; research people-search-research.md). Impact list:
+  - FindPeople / FindFirstPerson / FindPersonInRoom (37x memory, one detection per look, the choice over the sweep,
+    37y deadline): users as in area 10 step 1 above. Without attributes everyone is confirmed, so the challenges keep
+    "ends at the first look with someone, nearest first, room, look distance"; one detection per look instead of two
+    changes nothing they rely on (the second detection removed the first's unknown people). The deadline is optional
+    (no deadline: as before). Pins: TestFindPeopleWithoutAttributes, TestFindFirstPerson (exist).
+  - VlmSource (37w checks instead of describe): its only caller is judge_attributes (FindPeople, find action via
+    FindPersonInRoom); vlm_sim_test.py and the photo evaluation use robot.vlm directly. robot.vlm.check gets the
+    entity's picture from ED like describe (_entity_picture) for people; its other caller, the `open` fact
+    (facts.py), keeps the current camera image. Questions per attribute value in HERO's vlm.yaml (config rule).
+  - Model server (37w): parallel 2 -> 4, context 32768 -> 65536 (per slot stays 16384): llm_client's planner and VLM
+    jobs; GPU total checked on HERO2 in area 11.
+  - Action.start(deadline=None) and TaskManager.execute_next_action(deadline=None) (37y): every action; None keeps
+    today's behaviour for every script that calls action.start(). The server passes the step's deadline.
+  - Find action (37y): the asking reserve, perception.seconds_to_ask_a_person (skills.yaml, default 0 = no reserve).
+  - robot_smach_states package.xml: exec_depend python3-scipy (tue-env target exists; image_recognition_analysis
+    uses it) for linear_sum_assignment.
+  Build order: 10b-1 memory (helper + FindPeople), 10b-2 checks (robot.vlm.check with ED's picture, VlmSource,
+  vlm.yaml questions, model server), 10b-3 deadline (server, Action, find, FindPeople, VLM timeouts, report when
+  stopped, asking reserve).
+- 2026-12-11, area 10b built (not committed, waiting for review): decisions 37w (checks, parallel), 37x (people memory),
+  37y (time budget).
+  - 10b-1 robot_smach_states: PeopleMemory (people_memory.py, scipy linear_sum_assignment, face label decides);
+    FindPeople one detection per look, judges only new people, looks again at the nearest who might fit over the whole
+    sweep; tests: each person judged once, the whole sweep (both fail on the old code), memory rules (mutations).
+  - 10b-2 checks: robot.vlm.check(recent_picture) and person_questions (vlm.load_person_questions, person_question);
+    hero_bringup vlm_person_questions.md; VlmSource one check per attribute in threads, judge_people in threads (tests
+    that fail when made sequential); spoken_value shared with described_person; Mockbot answers person questions from
+    its descriptions; model server parallel 4, context 65536.
+  - 10b-3 deadline: step_limits.robot_time (moved from server), Action.start(deadline) / _time_left, TaskManager and the
+    server pass it; AttributeSource.judge(timeout); FindPeople deadline_designator, a stopped search reports; the find
+    action's search deadline and asking time check (perception.seconds_to_ask_a_person, HERO 20, Mockbot 20).
+  - Suites (known failures only): robot_smach_states 216, robot_skills 80, action_server 218, conversation_engine 38.
+- 2026-12-11, the user's review of 10b: (1) time: four places computed time left with two clocks (the server, Action,
+  FindPeople, the effect check with time.monotonic) and the find converted between them; now one Deadline in
+  robot_skills util/deadline.py used by all (tests test_deadline.py; mutations caught). (2) a check's answer as a truth
+  value was in three places (VlmSource.VERDICTS, facts, vlm_photo_eval): now vlm.truth. (3) seconds_to_ask_a_person
+  measured in simulation (below).
+- 2026-12-11, seconds_to_ask_a_person measured in simulation (impuls, SIM_TRUE_POSE; ROS time; what find's asking does:
+  NavigateToWaypoint radius 1.0 looking at the person, the sentence, AskYesNo; script in the session scratchpad):
+  | ask | drive (3.3-3.6 m) | speak | listen | total |
+  | answered (random answerer) | 79.4 / 46.2 / 33.0 s | 6.8 / 6.7 / 6.6 s | 9.2 / 5.2 / 5.3 s | 95.4 / 58.2 / 45.0 s |
+  | no answer | 43.6 / 30.4 s | 6.6 / 6.7 s | 10.0 s (one 19.9 s: a test artifact, the killed answerer) | 70.1 / 47.1 s |
+  Without driving an ask is 12-17 s (the long sentence 6.7 s, the answer 5 s or AskYesNo's 10 s timeout); the drive
+  dominates: 30-79 s for 3.5 m, the local planner (DWA) discarding all trajectories between the couches several times.
+  So 20 s is not enough when HERO drives to each person; decision for the user (asking from where HERO stands, or a
+  longer time per person and a longer find step). The drive on the real robot to be measured (area 11).
+  Also found: the impuls world has no kitchen_waypoint (FindPersonInRoom drives to <room>_waypoint first): area 11.
+- 2026-12-11, the user chose (b): keep driving to each person; seconds_to_ask_a_person 45 (HERO, Mockbot), the find
+  step's limit 180 s (step_limits.py). Tests unchanged in outcome (action_server 218, robot_skills 85, known failures).
+

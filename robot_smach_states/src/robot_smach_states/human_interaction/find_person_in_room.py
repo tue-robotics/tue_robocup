@@ -189,7 +189,8 @@ class FindPersonInRoom(smach.StateMachine):
     """
 
     def __init__(self, robot, area, name, discard_other_labels=True, found_entity_designator=None,
-                 look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None, search_report_designator=None):
+                 look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None, search_report_designator=None,
+                 deadline_designator=None):
         """
         Constructor
 
@@ -203,6 +204,8 @@ class FindPersonInRoom(smach.StateMachine):
             the robot then takes the nearest person in the room who fits them (see FindFirstPerson)
         :param search_report_designator: (Designator) with attributes: written with the search's PeopleSearchReport
             (see FindPeople): the people found with what could not be checked of them, what failed in the perception
+        :param deadline_designator: (Designator) with attributes: the robot_skills.util.deadline.Deadline by which the
+            search must end (see FindPeople)
         """
         smach.StateMachine.__init__(self, outcomes=["found", "not_found"])
 
@@ -235,7 +238,8 @@ class FindPersonInRoom(smach.StateMachine):
                 find_person = FindFirstPerson(robot=robot, found_person_designator=found_entity_designator,
                                               query_entity_designator=room_designator, nearest=True,
                                               attributes=attributes, look_range=look_range, look_steps=look_steps,
-                                              search_report_designator=search_report_designator)
+                                              search_report_designator=search_report_designator,
+                                              deadline_designator=deadline_designator)
             else:
                 # Wait for the operator to appear and detect what he's pointing at
                 find_person = FindPerson(robot=robot, person_label=name,
