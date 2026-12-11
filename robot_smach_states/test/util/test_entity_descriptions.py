@@ -2,8 +2,8 @@ import unittest
 from types import SimpleNamespace
 
 from robot_smach_states.util.entity_descriptions import COLOURS, NO_GESTURE, PERSON_ATTRIBUTES, \
-    OBJECT_ATTRIBUTE_MEANINGS, PEOPLE_RECOGNITION_ATTRIBUTES, PERSON_ATTRIBUTE_MEANINGS, description_satisfies, \
-    entity_matches, object_attributes_to_describe, people_recognition_verdict, person_attributes_to_describe
+    OBJECT_ATTRIBUTE_MEANINGS, PEOPLE_RECOGNITION_ATTRIBUTES, PERSON_ATTRIBUTE_MEANINGS, SPOKEN_GESTURES, \
+    described_person, description_satisfies, entity_matches, object_attributes_to_describe, people_recognition_verdict, person_attributes_to_describe
 
 KNOWLEDGE = SimpleNamespace(get_object_category={"coke": "drink", "water": "drink", "apple": "food"}.get)
 
@@ -116,6 +116,11 @@ class TestPeopleRecognitionVerdict(unittest.TestCase):
         self.assertNotIn("garment", PEOPLE_RECOGNITION_ATTRIBUTES)
         self.assertIsNone(self.verdict(props(), "garment", "jacket"))
 
+    def test_a_colour_not_measured_is_unknown_not_another_colour(self):
+        failed = SimpleNamespace(tags=["RWaving"], posture="", shirt_colors=[], failed_properties=["shirt_colors"])
+        self.assertIsNone(self.verdict(failed, "clothing_color", "red"))
+        self.assertTrue(self.verdict(failed, "gesture", "waving"))
+
     def test_a_person_without_properties_does_not_fit(self):
         self.assertFalse(self.verdict(None, "gesture", "waving"))
         self.assertIsNone(self.verdict(None, "garment", "jacket"))
@@ -165,6 +170,20 @@ class TestPersonAttributesToDescribe(unittest.TestCase):
         self.assertNotIn(NO_GESTURE, PERSON_ATTRIBUTES["gesture"])
         for name in ("pose", "clothing_color", "garment"):
             self.assertEqual(PERSON_ATTRIBUTES[name], to_describe[name])
+
+
+class TestDescribedPerson(unittest.TestCase):
+    def test_every_gesture_has_its_spoken_form(self):
+        self.assertEqual(set(PERSON_ATTRIBUTES["gesture"]), set(SPOKEN_GESTURES))
+
+    def test_clothes_then_what_the_person_does(self):
+        self.assertEqual("the person wearing a white t-shirt who is lying and raising their right arm",
+                         described_person({"garment": "t_shirt", "clothing_color": "white", "pose": "lying",
+                                           "gesture": "raising_right_arm"}))
+
+    def test_a_colour_alone_and_nothing_at_all(self):
+        self.assertEqual("the person wearing blue", described_person({"clothing_color": "blue"}))
+        self.assertEqual("the person", described_person({"gesture": None}))
 
 
 class TestObjectAttributesToDescribe(unittest.TestCase):

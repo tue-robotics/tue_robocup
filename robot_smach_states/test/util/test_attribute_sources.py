@@ -15,6 +15,7 @@ from robot_smach_states.util.attribute_sources import (
     UNCHECKED,
     AttributeSource,
     Judgement,
+    PerceptionFailed,
     PeopleRecognitionSource,
     VlmSource,
     judge_attributes,
@@ -31,9 +32,11 @@ from robot_smach_states.util.entity_descriptions import (
 PEOPLE_RECOGNITION, VLM = PeopleRecognitionSource.name, VlmSource.name
 
 
-def person(uuid, tags=(), posture="", shirt_colors=()):
-    """A person entity as the sources use it"""
+def person(uuid, tags=(), posture="", shirt_colors=(), failed_properties=None):
+    """A person entity as the sources use it; failed_properties None: data from before it existed"""
     properties = SimpleNamespace(tags=list(tags), posture=posture, shirt_colors=list(shirt_colors))
+    if failed_properties is not None:
+        properties.failed_properties = list(failed_properties)
     return SimpleNamespace(uuid=uuid, etype="person", person_properties=properties, is_a=lambda t: t == "person")
 
 
@@ -66,6 +69,24 @@ class TestPeopleRecognitionSource(unittest.TestCase):
         )
 
 
+    def test_a_person_whose_shirt_shows_no_colour_does_not_fit_a_colour(self):
+        # The pipeline measured the shirt and named no colour (data without failed_properties, as ED kept it before)
+        self.assertEqual({"clothing_color": DOES_NOT_FIT}, PeopleRecognitionSource().judge(person("p"), {"clothing_color": "red"}))
+        self.assertEqual({"clothing_color": DOES_NOT_FIT},
+                         PeopleRecognitionSource().judge(person("p", failed_properties=[]), {"clothing_color": "red"}))
+
+    def test_a_failed_colour_extractor_is_a_perception_failure_that_keeps_the_other_verdicts(self):
+        waving = person("p", tags=["RWaving"], failed_properties=["shirt_colors"])
+        with self.assertRaises(PerceptionFailed) as failure:
+            PeopleRecognitionSource().judge(waving, {"gesture": "waving", "clothing_color": "red"})
+        self.assertEqual("the people pipeline could not measure shirt_colors", str(failure.exception))
+        self.assertEqual({"gesture": FITS, "clothing_color": UNCHECKED}, failure.exception.verdicts)
+
+    def test_a_failure_of_what_no_wanted_attribute_needs_is_no_failure(self):
+        waving = person("p", tags=["RWaving"], failed_properties=["shirt_colors"])
+        self.assertEqual({"gesture": FITS}, PeopleRecognitionSource().judge(waving, {"gesture": "waving"}))
+
+
 class TestVlmSource(unittest.TestCase):
     def setUp(self):
         self.robot = Mockbot()
@@ -81,8 +102,14 @@ class TestVlmSource(unittest.TestCase):
         self.assertIn("none", asked["gesture"])  # the VLM may say there is no gesture
         self.assertEqual({"garment", "gesture"}, set(asked))
 
-    def test_unknown_or_a_failed_request_leaves_the_attribute_unchecked(self):
-        self.assertEqual({"garment": UNCHECKED}, self.source.judge(person("not-set"), {"garment": "jacket"}))
+    def test_an_answer_of_unknown_leaves_the_attribute_unchecked(self):
+        self.robot.vlm.descriptions["p"] = {}  # the model answered, and could not tell
+        self.assertEqual({"garment": UNCHECKED}, self.source.judge(person("p"), {"garment": "jacket"}))
+
+    def test_a_failed_request_is_a_perception_failure(self):
+        # 37t: the mock's VLM without a description set fails as without a model server
+        with self.assertRaisesRegex(PerceptionFailed, "the VLM: mockbot: no description set for not-set"):
+            self.source.judge(person("not-set"), {"garment": "jacket"})
 
     def test_another_value_or_other_does_not_fit_and_case_does_not_matter(self):
         self.robot.vlm.descriptions["p"] = {"garment": vlm.OTHER, "gesture": "waving"}
@@ -90,6 +117,7 @@ class TestVlmSource(unittest.TestCase):
                          self.source.judge(person("p"), {"garment": "jacket", "gesture": "Waving"}))  # fmt: skip
 
     def test_the_meanings_reach_the_model(self):
+        self.robot.vlm.descriptions["p"] = {}
         VlmSource(self.robot, person_attributes_to_describe(), PERSON_ATTRIBUTE_MEANINGS).judge(
             person("p"), {"garment": "jacket"}
         )
@@ -121,6 +149,23 @@ class TestJudgeAttributes(unittest.TestCase):
         judgement = judge_attributes(person("p"), {"garment": "jacket", "pose": "sitting", "gesture": "waving",
                                                    "clothing_color": None}, sources)  # fmt: skip
         self.assertEqual(Judgement(True, ["garment", "gesture", "pose"]), judgement)
+
+    def test_a_source_whose_perception_failed_leaves_its_attributes_unchecked_and_says_what_failed(self):
+        class Failing(FixedSource):
+            def judge(self, entity, wanted):
+                raise PerceptionFailed("the VLM: no model server")
+
+        sources = {"garment": Failing({}), "pose": FixedSource({"pose": FITS})}
+        judgement = judge_attributes(person("p"), {"garment": "jacket", "pose": "sitting"}, sources)
+        self.assertEqual(Judgement(True, ["garment"], ("the VLM: no model server",)), judgement)
+
+    def test_a_partly_failed_source_keeps_the_verdicts_it_could_give(self):
+        pipeline = PeopleRecognitionSource()
+        sources = {"gesture": pipeline, "clothing_color": pipeline}
+        waving = person("p", tags=["RWaving"], failed_properties=["shirt_colors"])
+        self.assertEqual(Judgement(True, ["clothing_color"], ("the people pipeline could not measure shirt_colors",)),
+                         judge_attributes(waving, {"gesture": "waving", "clothing_color": "red"}, sources))
+        self.assertFalse(judge_attributes(waving, {"gesture": "pointing_left", "clothing_color": "red"}, sources).fits)
 
     def test_unjudgeable_attributes_are_known_before_starting(self):
         sources = {"gesture": PeopleRecognitionSource(), "garment": PeopleRecognitionSource()}

@@ -4,10 +4,12 @@ FindPeople on Mockbot:
 - without attributes, as every challenge uses it: the people in view within the look distance, in the room when one is
   given, nearest first when asked; the VLM is never asked;
 - with the robot's attribute sources (LLM_PLANNING_DISCUSSION.md 37k, 37r, 37s): every person is described by the
-  VLM, who does not fit is dropped, and the attributes it could not check are written per person.
+  VLM, who does not fit is dropped, and the search report has the attributes it could not check per person and what
+  failed in the perception (37t, 37v).
 """
 
 import unittest
+from types import SimpleNamespace
 
 import mock
 import PyKDL as kdl
@@ -17,7 +19,7 @@ from ed.volume import BoxVolume
 from pykdl_ros import FrameStamped
 
 from robot_skills.mockbot import Mockbot
-from robot_smach_states.human_interaction.find_people_in_room import FindPeople
+from robot_smach_states.human_interaction.find_people_in_room import FindFirstPerson, FindPeople, PeopleSearchReport
 from robot_smach_states.human_interaction.find_person_in_room import FindPersonInRoom
 from robot_smach_states.util.designators import VariableDesignator
 
@@ -45,11 +47,14 @@ class PeopleInView(unittest.TestCase):
 
 class TestFindPeopleWithTheVlm(PeopleInView):
     def find(self, attributes, **kwargs):
+        """The outcome, the people found and per person the attributes not checked; the report in self.report"""
         found = VariableDesignator(resolve_type=[Entity])
-        unchecked = VariableDesignator({}, resolve_type=dict)
+        report = VariableDesignator(PeopleSearchReport([], []), resolve_type=PeopleSearchReport)
         state = FindPeople(self.robot, found_people_designator=found.writeable, nearest=True, attributes=attributes,
-                           unchecked_attributes_designator=unchecked.writeable, look_steps=2, **kwargs)  # fmt: skip
-        return state.execute(), [p.uuid for p in found.resolve() or []], unchecked.resolve()
+                           search_report_designator=report.writeable, look_steps=2, **kwargs)  # fmt: skip
+        outcome = state.execute()
+        self.report = report.resolve()
+        return outcome, [p.uuid for p in found.resolve() or []], {p.uuid: u for p, u in self.report.people}
 
     def described(self):
         return sorted(c[0][0].uuid for c in self.robot.vlm.describe.call_args_list)
@@ -69,9 +74,47 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.assertEqual({"carl": ["garment"], "anna": ["garment"]}, unchecked)
         self.assertEqual(3, self.robot.head.look_at_point.call_count)  # both looks, then the look again
 
-    def test_nothing_of_anyone_told_is_not_found(self):
-        outcome, found, _ = self.find({"garment": "jacket"})  # the model answers unknown for everyone
+    def test_nobody_fits_when_everyone_was_told_is_not_found(self):
+        # pinned before area 10: the search that could check everyone and found no fit stays a plain failure
+        self.robot.vlm.descriptions = {name: {"garment": "sweater"} for name in self.people}
+        outcome, found, unchecked = self.find({"garment": "jacket"})
+        self.assertEqual(("failed", [], {}), (outcome, found, unchecked))
+
+    def test_with_the_vlm_failing_everyone_might_fit_and_the_report_says_what_failed(self):
+        # 37t, 37v: before, nobody was given; now the caller asks them, and knows the VLM failed
+        outcome, found, unchecked = self.find({"garment": "jacket"})  # the mock's VLM fails for everyone
+        self.assertEqual(("found", ["bob", "carl", "anna"]), (outcome, found))
+        self.assertEqual({"bob": ["garment"], "carl": ["garment"], "anna": ["garment"]}, unchecked)
+        self.assertIn("the VLM: mockbot: no description set for bob", self.report.perception_failures)
+
+    def test_a_model_that_could_not_tell_anyone_is_no_perception_failure(self):
+        self.robot.vlm.descriptions = {name: {} for name in self.people}  # it answered unknown
+        outcome, found, _ = self.find({"garment": "jacket"})
+        self.assertEqual(("found", ["bob", "carl", "anna"]), (outcome, found))
+        self.assertEqual([], self.report.perception_failures)
+
+    def test_no_camera_image_is_a_perception_failure(self):
+        self.robot.perception.get_rgb_depth_caminfo.return_value = None
+        outcome, found, _ = self.find({"garment": "jacket"})
         self.assertEqual(("failed", []), (outcome, found))
+        self.assertEqual(PeopleSearchReport([], ["no camera image"]), self.report)
+
+    def test_a_colour_extractor_that_fails_is_a_perception_failure_and_who_might_fit_is_given(self):
+        # The people pipeline judges the colour; its colour extractor failed for bob and carl, anna wears blue
+        self.robot.perception.person_attribute_sources = {"clothing_color": "people_recognition"}
+        for name, colours, failed in (("anna", ["blue"], []), ("bob", [], ["shirt_colors"]),
+                                      ("carl", [], ["shirt_colors"])):  # fmt: skip
+            self.people[name].person_properties = SimpleNamespace(tags=[], posture="", shirt_colors=colours,
+                                                                  failed_properties=failed)  # fmt: skip
+        outcome, found, unchecked = self.find({"clothing_color": "red"})
+        self.assertEqual(("found", ["bob", "carl"]), (outcome, found))
+        self.assertEqual({"bob": ["clothing_color"], "carl": ["clothing_color"]}, unchecked)
+        self.assertEqual(["the people pipeline could not measure shirt_colors"], self.report.perception_failures)
+
+    def test_a_people_detector_that_fails_is_a_perception_failure(self):
+        self.robot.ed.detect_people = mock.Mock(return_value=(False, []))
+        self.assertEqual("failed", self.find({"garment": "jacket"})[0])
+        self.assertEqual(["the people detector"], self.report.perception_failures)
 
     def test_an_attribute_without_a_source_is_unchecked_for_everyone(self):
         self.robot.perception.person_attribute_sources = {}  # the people pipeline only: no garment
@@ -92,12 +135,12 @@ class TestFindPeopleWithTheVlm(PeopleInView):
 
 class TestPassingTheUncheckedAttributesOn(unittest.TestCase):
     def test_find_person_in_room_hands_the_designator_to_the_search(self):
-        # B8: the find action reads the unchecked attributes through FindPersonInRoom and FindFirstPerson
-        unchecked = VariableDesignator({}, resolve_type=dict)
+        # B8: the find action reads the search report through FindPersonInRoom and FindFirstPerson
+        report = VariableDesignator(PeopleSearchReport([], []), resolve_type=PeopleSearchReport)
         found = VariableDesignator(resolve_type=Entity)
         machine = FindPersonInRoom(Mockbot(), "kitchen", "someone", found_entity_designator=found.writeable,
                                    attributes={"gesture": "waving"},
-                                   unchecked_attributes_designator=unchecked.writeable)  # fmt: skip
+                                   search_report_designator=report.writeable)  # fmt: skip
 
         def searches(state):
             if isinstance(state, FindPeople):
@@ -105,7 +148,7 @@ class TestPassingTheUncheckedAttributesOn(unittest.TestCase):
             return [found for child in getattr(state, "get_children", dict)().values() for found in searches(child)]
 
         (search,) = searches(machine)
-        self.assertIs(unchecked.writeable, search._unchecked_attributes_designator)
+        self.assertIs(report.writeable, search._search_report_designator)
         self.assertEqual({"gesture": "waving"}, search._attributes)
 
 
@@ -133,6 +176,33 @@ class TestFindPeopleWithoutAttributes(PeopleInView):
     def test_nobody_in_view_fails(self):
         self.robot.ed.detect_people = mock.Mock(return_value=(True, []))
         self.assertEqual(("failed", []), self.find_without_attributes(look_steps=1))
+
+    def test_the_search_ends_at_the_first_look_with_someone(self):
+        self.assertEqual("found", self.find_without_attributes(look_steps=8)[0])
+        self.assertEqual(1, self.robot.head.look_at_point.call_count)
+
+    def test_a_failed_search_leaves_the_found_people_as_they_were(self):
+        self.robot.ed.detect_people = mock.Mock(return_value=(True, []))
+        found = VariableDesignator([self.people["anna"]], resolve_type=[Entity])
+        search = FindPeople(self.robot, found_people_designator=found.writeable, look_steps=1)
+        self.assertEqual("failed", search.execute())
+        self.assertEqual(["anna"], [p.uuid for p in found.resolve()])
+
+
+class TestFindFirstPerson(PeopleInView):
+    """FindFirstPerson as the restaurant, stickler for the rules and serving drinks use it"""
+
+    def find_first(self, **kwargs):
+        found = VariableDesignator(resolve_type=Entity)
+        outcome = FindFirstPerson(self.robot, found.writeable, look_steps=1, **kwargs).execute()
+        return outcome, getattr(found.resolve(), "uuid", None)
+
+    def test_the_nearest_person(self):
+        self.assertEqual(("found", "bob"), self.find_first(nearest=True))
+
+    def test_nobody_in_view_fails(self):
+        self.robot.ed.detect_people = mock.Mock(return_value=(True, []))
+        self.assertEqual(("failed", None), self.find_first(nearest=True))
 
 
 if __name__ == "__main__":

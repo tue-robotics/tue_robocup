@@ -189,7 +189,7 @@ class FindPersonInRoom(smach.StateMachine):
     """
 
     def __init__(self, robot, area, name, discard_other_labels=True, found_entity_designator=None,
-                 look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None, unchecked_attributes_designator=None):
+                 look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None, search_report_designator=None):
         """
         Constructor
 
@@ -201,8 +201,8 @@ class FindPersonInRoom(smach.StateMachine):
         :param found_entity_designator: (Designator) A designator that will resolve to the found object
         :param attributes: (dict) attributes of the person to look for instead of a name, e.g. {'gesture': 'waving'}:
             the robot then takes the nearest person in the room who fits them (see FindFirstPerson)
-        :param unchecked_attributes_designator: (Designator) with attributes: written with the attributes that could
-            not be checked per found person, {person uuid: [attribute, ...]} (see FindPeople)
+        :param search_report_designator: (Designator) with attributes: written with the search's PeopleSearchReport
+            (see FindPeople): the people found with what could not be checked of them, what failed in the perception
         """
         smach.StateMachine.__init__(self, outcomes=["found", "not_found"])
 
@@ -235,7 +235,7 @@ class FindPersonInRoom(smach.StateMachine):
                 find_person = FindFirstPerson(robot=robot, found_person_designator=found_entity_designator,
                                               query_entity_designator=room_designator, nearest=True,
                                               attributes=attributes, look_range=look_range, look_steps=look_steps,
-                                              unchecked_attributes_designator=unchecked_attributes_designator)
+                                              search_report_designator=search_report_designator)
             else:
                 # Wait for the operator to appear and detect what he's pointing at
                 find_person = FindPerson(robot=robot, person_label=name,

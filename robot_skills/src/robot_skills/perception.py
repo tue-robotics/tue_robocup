@@ -80,6 +80,10 @@ class Perception(RobotPart):
         #: or "vlm" (skills.yaml, person_attribute_sources); robot_smach_states.util.attribute_sources fills in the
         #: default for attributes not listed
         self.person_attribute_sources = self.load_param("skills/person_attribute_sources", {})
+        #: How many people who might fit a description, of whom it could not see everything, the robot asks "is that
+        #: you?" before giving up (skills.yaml, people_to_ask_at_most; LLM_PLANNING_DISCUSSION.md 37v); 0: it asks
+        #: nobody, so it never takes such a person
+        self.people_to_ask_at_most = self.load_param("skills/people_to_ask_at_most", 0)
 
     def _image_cb(self, image):
         self._camera_cv.acquire()

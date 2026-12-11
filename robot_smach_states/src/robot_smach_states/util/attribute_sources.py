@@ -8,7 +8,10 @@ recognition) is one class and one line there; the matching (judge_attributes) an
 
 A verdict per attribute is FITS, DOES_NOT_FIT or UNCHECKED. A source that could not tell (the VLM answered unknown, the
 pipeline measured no posture) leaves the attribute unchecked, and so does an attribute that has no source; the caller
-can then say what it could not check.
+can then say what it could not check. A source whose perception failed (a VLM request that failed: no model server, no
+picture; the people pipeline's colour extractor) raises PerceptionFailed: the attributes it could not judge are
+unchecked too, and the judgement keeps what failed, so that a caller can tell "could not look" from "looked and could
+not tell" (LLM_PLANNING_DISCUSSION.md 37t).
 """
 
 from abc import ABC, abstractmethod
@@ -22,6 +25,7 @@ from .entity_descriptions import (
     PEOPLE_RECOGNITION_ATTRIBUTES,
     PERSON_ATTRIBUTE_MEANINGS,
     PERSON_ATTRIBUTES,
+    failed_measurements,
     people_recognition_verdict,
     person_attributes_to_describe,
 )
@@ -30,8 +34,25 @@ FITS = True
 DOES_NOT_FIT = False
 UNCHECKED = None
 
-#: What judge_attributes found: whether the person fits (no attribute DOES_NOT_FIT), and the attributes left unchecked
-Judgement = namedtuple("Judgement", ["fits", "unchecked"])
+#: What judge_attributes found: whether the person fits (no attribute DOES_NOT_FIT), the attributes left unchecked, and
+#: what failed in the perception while judging (PerceptionFailed), e.g. ("the VLM: no model server",)
+Judgement = namedtuple("Judgement", ["fits", "unchecked", "failures"], defaults=((),))
+
+
+class PerceptionFailed(Exception):
+    """
+    A source could not judge because its perception failed (a VLM request that failed, a module of the people pipeline
+    that failed), not because it could not tell from what it saw. The message says what failed: "the VLM: cannot reach
+    the model server". A failure of part of the perception keeps the verdicts the source could still give.
+    """
+
+    def __init__(self, failure, verdicts=None):
+        """
+        :param failure: what failed, e.g. "the people pipeline could not measure shirt_colors"
+        :param verdicts: dict attribute -> verdict the source could still give (the others are unchecked)
+        """
+        super().__init__(failure)
+        self.verdicts = verdicts or {}
 
 
 class AttributeSource(ABC):
@@ -64,10 +85,19 @@ class PeopleRecognitionSource(AttributeSource):
         return attribute in PEOPLE_RECOGNITION_ATTRIBUTES
 
     def judge(self, entity, wanted):
-        """A person entity's person_properties decide (none: nothing that could be checked fits)"""
-        return {
+        """
+        A person entity's person_properties decide (none: nothing that could be checked fits).
+
+        :raises PerceptionFailed: when a module of the pipeline failed to measure what an attribute is judged from
+            (the colour extractor: shirt_colors), with the verdicts of the other attributes
+        """
+        verdicts = {
             name: people_recognition_verdict(entity.person_properties, name, value) for name, value in wanted.items()
         }
+        failed = failed_measurements(entity.person_properties, wanted)
+        if failed:
+            raise PerceptionFailed("the people pipeline could not measure {}".format(", ".join(failed)), verdicts)
+        return verdicts
 
 
 class VlmSource(AttributeSource):
@@ -92,8 +122,11 @@ class VlmSource(AttributeSource):
         return attribute in self._vocabulary
 
     def judge(self, entity, wanted):
+        """:raises PerceptionFailed: when the request failed (description.failure), not for an answer of unknown"""
         description = self._robot.vlm.describe(entity, {name: self._vocabulary[name] for name in wanted},
                                                meanings=self._meanings)  # fmt: skip
+        if description.failure:
+            raise PerceptionFailed("the VLM: {}".format(description.failure))
         verdicts = {}
         for name, value in wanted.items():
             answered = description.value(name)
@@ -131,7 +164,8 @@ def judge_attributes(entity, attributes, sources):
     :param entity: ed Entity of a person
     :param attributes: dict attribute -> wanted value; None values are ignored
     :param sources: dict attribute -> AttributeSource
-    :return: Judgement
+    :return: Judgement; a source that raised PerceptionFailed leaves the attributes it could not judge unchecked,
+        with what failed
     """
     unchecked, by_source = [], {}
     for name, value in (attributes or {}).items():
@@ -142,14 +176,19 @@ def judge_attributes(entity, attributes, sources):
             unchecked.append(name)
         else:
             by_source.setdefault(id(source), (source, {}))[1][name] = value
-    fits = True
+    fits, failures = True, []
     for source, wanted in by_source.values():
-        for name, verdict in source.judge(entity, wanted).items():
+        try:
+            verdicts = source.judge(entity, wanted)
+        except PerceptionFailed as e:
+            verdicts = {name: e.verdicts.get(name, UNCHECKED) for name in wanted}
+            failures.append(str(e))
+        for name, verdict in verdicts.items():
             if verdict is UNCHECKED:
                 unchecked.append(name)
             elif not verdict:
                 fits = False
-    return Judgement(fits, sorted(unchecked))
+    return Judgement(fits, sorted(unchecked), tuple(failures))
 
 
 def unjudgeable_attributes(attributes, sources):

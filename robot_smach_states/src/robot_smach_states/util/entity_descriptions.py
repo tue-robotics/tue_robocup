@@ -225,6 +225,36 @@ PERSON_ATTRIBUTE_MEANINGS = {
 #: The gesture of a person who makes none. A description never asks for it; describing a person may answer it.
 NO_GESTURE = "none"
 
+#: How the robot says each gesture of PERSON_ATTRIBUTES after "who is" (described_person)
+SPOKEN_GESTURES = {
+    "waving": "waving",
+    "raising_left_arm": "raising their left arm",
+    "raising_right_arm": "raising their right arm",
+    "pointing_left": "pointing to their left",
+    "pointing_right": "pointing to their right",
+}
+
+
+def described_person(attributes):
+    """
+    The person a description asks for, as the robot says it, e.g. when it asks someone "is that you?".
+
+    >>> described_person({"garment": "jacket", "clothing_color": "orange", "gesture": "waving", "pose": None})
+    'the person wearing an orange jacket who is waving'
+    >>> described_person({"clothing_color": "red", "pose": "sitting", "gesture": "pointing_left"})
+    'the person wearing red who is sitting and pointing to their left'
+
+    :param attributes: dict attribute -> value (PERSON_ATTRIBUTES); None values are left out
+    """
+    clothes = " ".join(str(attributes[name]).replace("_", "-") for name in ("clothing_color", "garment")
+                       if attributes.get(name))  # fmt: skip
+    if attributes.get("garment"):
+        clothes = ("an " if clothes[0] in "aeiou" else "a ") + clothes
+    doing = [str(attributes[name]) for name in ("pose",) if attributes.get(name)]
+    if attributes.get("gesture"):
+        doing.append(SPOKEN_GESTURES.get(attributes["gesture"], str(attributes["gesture"]).replace("_", " ")))
+    return "the person" + (" wearing " + clothes if clothes else "") + (" who is " + " and ".join(doing) if doing else "")
+
 
 def person_attributes_to_describe():
     """
@@ -253,15 +283,35 @@ def _lower_set(values):
     return {str(v).lower() for v in (values or [])}
 
 
-#: The attributes the people pipeline can judge: it has no garment classifier, only shirt colours
-PEOPLE_RECOGNITION_ATTRIBUTES = ("gesture", "pose", "clothing_color")
+#: The attributes the people pipeline can judge, each with the properties of a person it is judged from (it has no
+#: garment classifier, only shirt colours)
+PEOPLE_RECOGNITION_MEASUREMENTS = {"gesture": ("tags",), "pose": ("posture", "tags"), "clothing_color": ("shirt_colors",)}
+PEOPLE_RECOGNITION_ATTRIBUTES = tuple(PEOPLE_RECOGNITION_MEASUREMENTS)
+
+
+def failed_measurements(person_properties, attributes):
+    """
+    The properties of a person that the attributes are judged from and that a failing module of the people pipeline
+    did not measure (the person's failed_properties): their empty values do not mean that none were seen.
+
+    >>> from types import SimpleNamespace
+    >>> failed_measurements(SimpleNamespace(failed_properties=["shirt_colors"]), ["gesture", "clothing_color"])
+    ['shirt_colors']
+
+    :param person_properties: the person_properties of a person entity; without failed_properties (data from before
+        it existed) nothing failed
+    :param attributes: names of attributes of PEOPLE_RECOGNITION_MEASUREMENTS
+    :return: sorted list of property names
+    """
+    failed = set(getattr(person_properties, "failed_properties", None) or [])
+    return sorted(failed & {prop for name in attributes for prop in PEOPLE_RECOGNITION_MEASUREMENTS.get(name, ())})
 
 
 def people_recognition_verdict(person_properties, name, value):
     """
     Whether a person fits one attribute value, judged from the people pipeline's tags, posture and shirt colours: True,
     False, or None when it cannot tell (an attribute not in PEOPLE_RECOGNITION_ATTRIBUTES; a pose when no posture was
-    measured).
+    measured; what it is judged from was not measured because a module failed, failed_measurements).
 
     >>> from types import SimpleNamespace
     >>> waving = SimpleNamespace(tags=['RWaving'], posture='sitting', shirt_colors=['grey', 'blue'])
@@ -280,6 +330,8 @@ def people_recognition_verdict(person_properties, name, value):
         return None
     if person_properties is None:  # perception told nothing about them: do not take them for "the waving one"
         return False
+    if failed_measurements(person_properties, [name]):  # not measured is not "does not fit"
+        return None
     tags = _lower_set(getattr(person_properties, "tags", None))
     if name == "gesture":
         return bool(tags & _GESTURE_TAGS.get(value, set()))

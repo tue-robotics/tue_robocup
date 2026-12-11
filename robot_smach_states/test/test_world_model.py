@@ -88,6 +88,49 @@ class TestSegmentObjects(unittest.TestCase):
         self.assertEqual(self.storage_designator._current[0].uuid, "foobar")
         self.assertAlmostEqual(self.storage_designator._current[0].probability, 0.42)
 
+    def test_a_segmentation_that_fails_is_done_without_objects(self):
+        """Pinned before area 10: every Inspect user relies on 'done' and an empty list when ED could not segment"""
+        self.robot.ed.update_kinect = lambda *args, **kwargs: UpdateResponse(error_msg="Could not get image")
+        self.storage_designator.writeable.write([ClassificationResult("old", "apple", 1.0, {})])
+        state = SegmentObjects(
+            robot=self.robot,
+            segmented_entity_ids_designator=self.storage_designator.writeable,
+            entity_to_inspect_designator=MockDesignator(self.robot, "foo"),
+        )
+        self.assertEqual("done", state.execute())
+        self.assertEqual([], self.storage_designator.resolve())
+
+    def test_what_failed_in_the_perception_is_written_when_asked(self):
+        failure = ds.VariableDesignator("old", resolve_type=str)
+        state = SegmentObjects(
+            robot=self.robot,
+            segmented_entity_ids_designator=self.storage_designator.writeable,
+            entity_to_inspect_designator=MockDesignator(self.robot, "foo"),
+            perception_failure_designator=failure.writeable,
+        )
+        self.robot.ed.update_kinect = lambda *args, **kwargs: UpdateResponse(
+            error_msg="Could not get image", error_code=UpdateResponse.PERCEPTION_FAILED
+        )
+        self.assertEqual("done", state.execute())
+        self.assertEqual("Could not get image", failure.resolve())
+        self.robot.ed.update_kinect = lambda *args, **kwargs: UpdateResponse()
+        state.execute()
+        self.assertEqual("", failure.resolve())  # it looked
+
+    def test_a_request_error_is_no_perception_failure(self):
+        failure = ds.VariableDesignator("old", resolve_type=str)
+        state = SegmentObjects(
+            robot=self.robot,
+            segmented_entity_ids_designator=self.storage_designator.writeable,
+            entity_to_inspect_designator=MockDesignator(self.robot, "foo"),
+            perception_failure_designator=failure.writeable,
+        )
+        self.robot.ed.update_kinect = lambda *args, **kwargs: UpdateResponse(
+            error_msg="No area 'on_top_of' for entity 'foo'.", error_code=UpdateResponse.INVALID_REQUEST
+        )
+        self.assertEqual("done", state.execute())
+        self.assertEqual("", failure.resolve())
+
     @unittest.skip("test_overwrite: is not (yet) implemented correctly in SegmentObjects")
     def test_overwrite(self):
         """

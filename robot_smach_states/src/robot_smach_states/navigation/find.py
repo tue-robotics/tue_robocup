@@ -7,7 +7,8 @@ import rospy
 # TU/e Robotics
 from robot_skills.classification_result import ClassificationResult
 from robot_smach_states.world_model.world_model import Inspect
-from ..util.designators import VariableDesignator
+from ..util.designators import FuncDesignator, VariableDesignator
+from ..utility import CheckBool
 from ..util.entity_descriptions import entity_matches
 
 
@@ -109,7 +110,7 @@ class Find(smach.StateMachine):
     have resolve type dict and it should contain at least a 'type' field
     """
     def __init__(self, robot, knowledge, source_entity_designator, description_designator, found_entity_designator,
-                 area_name="on_top_of", navigation_area=None):
+                 area_name="on_top_of", navigation_area=None, perception_failure_designator=None):
         """
         :param robot: Robot object
         :param knowledge: Robocup knowledge object. Used to find an object by its properties
@@ -119,10 +120,16 @@ class Find(smach.StateMachine):
         :param area_name: str or str Designator describing the area of the source entity to inspect
         :param navigation_area: str or str Designator describing the area to drive to for the inspect.
                                 None=NavigateToObserve
+        :param perception_failure_designator: (default: None) writeable str designator, written with what failed in
+            the perception when the outcome is perception_failed (see SegmentObjects)
+        :return outcomes: succeeded; inspect_failed: it could not get there; perception_failed: it could not look
+            (no camera image, the segmentation not running); not_found: it looked and did not see such an object
         """
-        smach.StateMachine.__init__(self, outcomes=['succeeded', 'inspect_failed', 'not_found'])
+        smach.StateMachine.__init__(self, outcomes=['succeeded', 'inspect_failed', 'perception_failed', 'not_found'])
 
         segmented_entities_designator = VariableDesignator([], resolve_type=[ClassificationResult])
+        if perception_failure_designator is None:
+            perception_failure_designator = VariableDesignator("", resolve_type=str).writeable
 
         with self:
             smach.StateMachine.add('INSPECT_SOURCE_ENTITY',
@@ -130,9 +137,15 @@ class Find(smach.StateMachine):
                                            entityDes=source_entity_designator,
                                            objectIDsDes=segmented_entities_designator,
                                            searchArea=area_name,
-                                           navigation_area=navigation_area),
-                                   transitions={'done': 'CHECK_IF_ENTITY_FOUND',
+                                           navigation_area=navigation_area,
+                                           perception_failure_designator=perception_failure_designator),
+                                   transitions={'done': 'CHECK_IF_LOOKED',
                                                 'failed': 'inspect_failed'})
+
+            smach.StateMachine.add('CHECK_IF_LOOKED',
+                                   CheckBool(FuncDesignator(perception_failure_designator, bool, resolve_type=bool)),
+                                   transitions={'true': 'perception_failed',
+                                                'false': 'CHECK_IF_ENTITY_FOUND'})
 
             smach.StateMachine.add('CHECK_IF_ENTITY_FOUND',
                                    CheckIfDescribedEntityAvailable(

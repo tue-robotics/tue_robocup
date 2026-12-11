@@ -255,6 +255,8 @@ class Perception(MockedRobotPart):
         self.get_rgb_image_and_info = AlteredMagicMock()
         #: As skills.yaml's person_attribute_sources; empty: the defaults (a test sets e.g. {"garment": "vlm"})
         self.person_attribute_sources = {}
+        #: As skills.yaml's people_to_ask_at_most
+        self.people_to_ask_at_most = 2
         self.detect_person_3d = AlteredMagicMock()
         self.project_roi = lambda *args, **kwargs: VectorStamped(random_kdl_vector(), rospy.Time(), "map")
         self.locate_handle_client = AlteredMagicMock()

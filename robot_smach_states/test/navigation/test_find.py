@@ -79,5 +79,51 @@ class TestCheckIfDescribedEntityAvailable(unittest.TestCase):
         self.assertEqual("succeeded", self.check(None))
 
 
+
+class TestFind(unittest.TestCase):
+    """The object search's outcomes (pinned before area 10), with the look replaced: inspect_failed when it could not
+    get there, not_found when the look saw no such object, succeeded with the object found"""
+
+    def find(self, inspected, segmented=(), perception_failure=""):
+        import rospy
+        from ed.entity import Entity
+        from robot_skills.classification_result import ClassificationResult
+        from robot_smach_states.navigation.find import Find
+        from robot_smach_states.util.designators import Designator, VariableDesignator
+
+        apple = entity("apple-1", "apple", 0.5)
+        location = SimpleNamespace(frame=SimpleNamespace(p=kdl.Vector(0, 0, 0)))
+        robot = SimpleNamespace(ed=SimpleNamespace(get_entities=lambda: [apple]),
+                                base=SimpleNamespace(get_location=lambda: location))
+        found = VariableDesignator(resolve_type=object)
+        self.failure = VariableDesignator("", resolve_type=str)
+        machine = Find(robot, SimpleNamespace(get_object_category=lambda name: None),
+                       Designator(Entity("dinner_table", "table", "map", kdl.Frame(), None, {}, [], rospy.Time())),
+                       Designator({"type": "apple"}), found, perception_failure_designator=self.failure.writeable)
+        inspect = machine.get_children()["INSPECT_SOURCE_ENTITY"]
+        segment = inspect.get_children()["SEGMENT"]
+
+        def look(userdata=None):
+            segment.segmented_entity_ids_designator.write([ClassificationResult(u, "apple", 1.0, {}) for u in segmented])
+            segment.perception_failure_designator.write(perception_failure)
+            return inspected
+
+        inspect.execute = look
+        return machine.execute(), getattr(found.resolve(), "uuid", None)
+
+    def test_could_not_get_there(self):
+        self.assertEqual(("inspect_failed", None), self.find("failed"))
+
+    def test_the_look_saw_no_such_object(self):
+        self.assertEqual(("not_found", None), self.find("done"))
+
+    def test_the_object_the_look_saw(self):
+        self.assertEqual(("succeeded", "apple-1"), self.find("done", ["apple-1"]))
+
+    def test_could_not_look(self):
+        # 37t: ED could not segment, so "no apple" would be a guess
+        self.assertEqual(("perception_failed", None), self.find("done", perception_failure="no camera image"))
+        self.assertEqual("no camera image", self.failure.resolve())
+
 if __name__ == "__main__":
     unittest.main()

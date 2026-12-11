@@ -827,7 +827,13 @@ every user and regression tests pinning what each relies on, green on the old co
    each (the fridge open case); failures on purpose (model server stopped mid-search, slow camera, entity out of view
    or behind); typed commands end to end (find by garment, a step with the open effect, hand-over naming); 50+ person
    detections watching ED's entity count and memory (the leak fix); a cancel during an effect check; a challenge that
-   searches without attributes (receptionist or serving drinks) and people detection.
+   searches without attributes (receptionist or serving drinks) and people detection. Area 10a (the user,
+   2026-12-11): an inspect right after ED starts (the segmentation models still loading: `perception_failed`, the known
+   objects in view kept in ED); the model server stopped during a find by garment (HERO asks at most 2, nearest first;
+   nobody says yes: `perception_failed` with the VLM's failure); a find in a room where one place has no such object
+   and another cannot be looked at (the per-place result, the sentences, the planner's next plan: only the failed
+   place again); a find by clothing colour with the people_recognition source and a world person whose colour
+   extractor failed (`failed_properties: [shirt_colors]` in the objects file): HERO asks them.
 5. On the real robot later: the rectified image and its camera info, partly hidden people (#30), latency on HERO2,
    stale frames (#31).
 
@@ -1031,3 +1037,60 @@ Most findings are fixed; what is open, to plan with the user:
 - 2026-12-10, 9b review questions: sim_people's `_in_front` returned cut points computed at 0.1 m that rounding put just
   under it (39% of random edges), and the caller's depth filter then dropped them. `_in_front` now returns only the
   points in front, with each cut point's depth set to exactly 0.1 m; regression test (fails without the fix).
+- 2026-12-10, area 10 step 1 (a failed search that could check nothing): impact list of every FindPeople user.
+  Only the find action passes attributes (FindPersonInRoom -> FindFirstPerson -> FindPeople), so only it can meet "could
+  not check"; it relies on found/not_found, the found person and the unchecked attributes per found person. All others
+  pass no attributes and rely on the outcomes found/failed, the people written only when found, nearest first, the
+  look distance, the room, the search ending at the first look with someone: receptionist (introduce_guest, FindPeople),
+  restaurant and stickler for the rules x4 (FindFirstPerson), serving drinks get_order x2 (SetPoseFirstFoundPersonTo-
+  Entity -> FindFirstPerson), world_model/people.py and FindPeopleInRoom (FindPeople), the example script.
+  serving_drinks serve_one_drink uses FindPersonInRoom by name (FindPerson, not FindPeople); challenge_final has its own
+  FindPeople class: neither is affected. Regression pins added, green on the old code: robot_smach_states
+  test_find_people_sources (the search ends at the first look, a failed search leaves the designator as it was,
+  FindFirstPerson nearest and nobody, everyone told and nobody fits stays a plain failure); action_server test_outcomes
+  (a person not found: not_found, the message and what HERO says). Not committed.
+- 2026-12-11, area 10 design agreed with the user (decisions 37t, 37u, 37v): reason `perception_failed` only from a
+  perception module that reports its own failure; ED's segmentation reports its failures in a typed field; per-place
+  results in the step outcome for the planner; might-fit people are asked (AskYesNo, at most 2, bringup), never taken on
+  a guess; planner rule for a named place not found. Build order: impact lists and pins, message, ED, searches, find,
+  prompt.
+- 2026-12-11, area 10a built (not committed, waiting for review): `perception_failed` and per-place results (37t, 37u),
+  asking who might fit (37v).
+  - ED (ed_sensor_integration): the segmentation says when its models are still loading; the update then stops before
+    removing the known objects in view (it removed them: a second bug found); Update.srv `error_code` (PERCEPTION_FAILED:
+    no camera image, the models; INVALID_REQUEST), `error_msg` unchanged (was a second string `perception_error` until
+    the user's review). gtest test_segmentation_pipeline (fails without the change).
+  - action_server_msgs: REASON_PERCEPTION_FAILED, SearchedPlace, StepOutcome.searched. action_server: outcomes,
+    ActionResult.searched, planner line "searched cabinet not_found, dinner_table perception_failed"; find: per place
+    (failed_search_reason: perception_failed > unreachable > not_found), the sentences per place, asking (AskYesNo, robot
+    perception.people_to_ask_at_most), `_not_checked_sentence` removed (every such person is asked now).
+  - robot_smach_states: SegmentObjects/Inspect optional perception_failure_designator (the ~17 other users pass none);
+    navigation.Find outcome perception_failed (its only user is the find action); attribute sources raise
+    PerceptionFailed for a failed VLM request, Judgement.failures; FindPeople records no image, a failing people
+    detector and VLM failures, writes a PeopleSearchReport (replaces unchecked_attributes_designator, read only by
+    find), no longer drops the people who might fit when nothing could be told (the find action asks them).
+  - robot_skills: perception.people_to_ask_at_most (skills.yaml, default 0: asks nobody); hero_description: 2.
+  - conversation_engine: perception_failed replans. hero_bringup task_planner.md: the reason, `searched`, the rule for
+    a named place.
+  - Regression pins of step 1 green after the change, except the ones meant to change (stated in the tests). Every new
+    rule shown caught by a test (mutation). Not tested with ED running: the updater's early return (area 11, sim:
+    inspect right after ED starts).
+- 2026-12-11, the user's review of area 10a (10 comments): renamed SEARCH_REASONS / search_reason to
+  FAILED_SEARCH_REASONS / failed_search_reason and the list of failed searches in the find action to failed_searches
+  (searched_places, the `searched` field and PeopleSearchReport keep their names: they also hold what was found);
+  described_person and the gesture wording (SPOKEN_GESTURES) moved from action_server unchecked.py to
+  robot_smach_states entity_descriptions, next to PERSON_ATTRIBUTES and spoken_name, with a test that every gesture has
+  its wording; the area 10a simulation checks added to area 11. Then, decided by the user:
+  - Update.srv: one text `error_msg` and `error_code` (SUCCESS, INVALID_REQUEST, PERCEPTION_FAILED) instead of a second
+    string; SegmentObjects writes `error_msg` when the code is PERCEPTION_FAILED. A request error is no perception
+    failure (test).
+  - The people pipeline's colour extractor no longer swallows its failure (shirt colours empty, so "does not fit"):
+    Person2D/Person3D `failed_properties` (["shirt_colors"]), passed on by people_recognizer_3d and the simulated
+    detector (a world's person can have it, for area 11), kept by ED's people plugin (its person data moved into
+    `personData`, with a gtest of what Python reads), read by ed_python PersonProperties (default [], so older data
+    works). robot_smach_states: the verdict is unknown when what it is judged from failed (failed_measurements); the
+    people_recognition source raises PerceptionFailed with the verdicts it could still give, so the person is asked
+    and the search reports "the people pipeline could not measure shirt_colors". people_recognition_2d got its test
+    setup (as people_recognition_3d) and tests of the colour step. Pins green on the old code (ed_python person data,
+    a shirt with no colour does not fit); every new rule caught by a test (mutation).
+  - Checked: ED's YAML writer writes the list strings raw, so ed_python gets real lists (not a string of a list).

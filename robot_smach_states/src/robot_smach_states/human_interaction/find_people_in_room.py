@@ -1,6 +1,7 @@
 
 # System
 import math
+from collections import namedtuple
 from contextlib import redirect_stdout
 
 import numpy as np
@@ -19,6 +20,13 @@ from robot_smach_states.navigation.navigate_to_symbolic import NavigateToRoom
 from robot_smach_states.navigation.navigate_to_waypoint import NavigateToWaypoint
 from robot_smach_states.util.attribute_sources import judge_attributes, person_attribute_sources
 from robot_smach_states.world_model.world_model import UpdateDestEntityPoseWithSrcEntity
+
+
+#: What a person search reports besides the people it found (LLM_PLANNING_DISCUSSION.md 37t, 37v): `people`, the people
+#: found in the order written, each with the attributes that could not be checked of them, [(Entity, [attribute, ...])];
+#: `perception_failures`, what failed in the perception during the search ("no camera image", "the people detector",
+#: "the VLM: ..."), empty when nothing did. A failed search reports no people.
+PeopleSearchReport = namedtuple("PeopleSearchReport", ["people", "perception_failures"])
 
 
 def _lower(value):
@@ -131,7 +139,7 @@ class FindPeople(smach.State):
                  found_people_designator=None, look_distance=10.0, speak=False,
                  strict=True, reverse=False, nearest=False, attempts=1, search_timeout=60,
                  look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None, attribute_sources=None,
-                 unchecked_attributes_designator=None):
+                 search_report_designator=None):
         """
         Initialization method
 
@@ -171,14 +179,14 @@ class FindPeople(smach.State):
         :param look_steps: (int) (default: 8) How many steps does it take in that range
         :param attributes: (dict) (default: None) attributes of a description the people must fit, e.g.
             {'gesture': 'waving'}, each judged by its source; who does not fit is left out. The search ends at the
-            first look with someone of whom every attribute a source can judge was told (confirmed). Someone of whom
-            some could not be told is taken only when nobody was confirmed in the whole search, after looking there
-            again; and not when nothing of anyone could be told (the model could not answer at all).
+            first look with someone of whom every attribute a source can judge was told (confirmed). When nobody was
+            confirmed in the whole search, it looks again where someone might fit (some attributes could not be
+            told, also when nothing could) and gives those people, with what could not be checked of them in the
+            search report: the caller must not take them on a guess (37v: the find action asks them).
         :param attribute_sources: (dict) (default: None) attribute -> AttributeSource that judges it; None for the
             robot's configured sources (robot_smach_states.util.attribute_sources.person_attribute_sources)
-        :param unchecked_attributes_designator: (default: None) writeable designator of a dict, to which the search
-            writes, per found person, the attributes that could not be checked: {person uuid: [attribute, ...]}, so
-            that the caller can say so
+        :param search_report_designator: (default: None) writeable designator of a PeopleSearchReport, written at the
+            end of the search, found or not
         :raises ValueError: when the robot's configuration names an unknown source or attribute
         """
         smach.State.__init__(self, outcomes=['found', 'failed'])
@@ -186,10 +194,11 @@ class FindPeople(smach.State):
         if attributes and attribute_sources is None:
             attribute_sources = person_attribute_sources(robot)
         self._attribute_sources = attribute_sources
-        if unchecked_attributes_designator:
-            ds.is_writeable(unchecked_attributes_designator)
-            ds.check_type(unchecked_attributes_designator, dict)
-        self._unchecked_attributes_designator = unchecked_attributes_designator
+        if search_report_designator:
+            ds.is_writeable(search_report_designator)
+            ds.check_type(search_report_designator, PeopleSearchReport)
+        self._search_report_designator = search_report_designator
+        self._perception_failures = []  # of the running search
 
         self._robot = robot
 
@@ -249,7 +258,7 @@ class FindPeople(smach.State):
         i = 0
         attempts = 0
         partly = None  # the look of the latest person who might fit: some attributes could not be told
-        anything_checked = False  # whether any attribute of anyone could be told: a model that answers
+        self._perception_failures = []
 
         while not rospy.is_shutdown() and attempts < self._attempts and (rospy.Time.now() - start_time).to_sec() < self._search_timeout:
             if self.preempt_requested():
@@ -261,22 +270,22 @@ class FindPeople(smach.State):
                 i = 0
                 attempts += 1
 
-            confirmed, partly_checked, checked = self._judged(self._people_in_view(head_goal))
-            anything_checked = anything_checked or checked
+            confirmed, partly_checked = self._judged(self._people_in_view(head_goal))
             if confirmed:
                 return self._found(confirmed, person_label)
             if partly_checked:
                 partly = head_goal
             rospy.logwarn("Could not find people meeting the requirements")
 
-        if partly is not None and anything_checked:
-            # Q2: nobody fitted for certain in the whole search; look again where someone might (the people seen then
+        if partly is not None:
+            # Nobody fitted for certain in the whole search; look again where someone might (the people seen then
             # are no longer in the world model: each detection replaces the unknown people of the one before)
-            confirmed, partly_checked, _ = self._judged(self._people_in_view(partly))
+            confirmed, partly_checked = self._judged(self._people_in_view(partly))
             if confirmed or partly_checked:
                 return self._found(confirmed or partly_checked, person_label)
 
         rospy.logwarn("Exceeded trial or time limit")
+        self._report([])
         self._robot.head.close()
         rospy.sleep(2.0)
         return 'failed'
@@ -292,8 +301,11 @@ class FindPeople(smach.State):
             self._image_data = self._robot.perception.get_rgb_depth_caminfo()
             if self._image_data:
                 success, found_ids = self._robot.ed.detect_people(*self._image_data)
+                if not success:
+                    self._perception_failed("the people detector")
             else:
                 rospy.logwarn("Could not get_rgb_depth_caminfo")
+                self._perception_failed("no camera image")
                 success, found_ids = False, []
             found_people_ids += found_ids
 
@@ -327,27 +339,33 @@ class FindPeople(smach.State):
                 pass
         return in_room
 
+    def _perception_failed(self, failure):
+        """Keep what failed in the perception during this search, once (PeopleSearchReport)"""
+        if failure not in self._perception_failures:
+            rospy.logwarn("FindPeople: perception failed: {}".format(failure))
+            self._perception_failures.append(failure)
+
     def _judged(self, people):
         """
         The people who fit the attributes, each with the attributes left unchecked, in two groups: confirmed (every
-        attribute a source can judge was told) and partly checked (some could not be told); and whether any attribute
-        of anyone could be told. Without attributes everyone is confirmed.
+        attribute a source can judge was told) and partly checked (some could not be told). Without attributes
+        everyone is confirmed. What failed in the perception while judging is kept for the report.
 
         Example: "in a jacket": anna in a jacket, bob in a sweater, carl seated behind a table ->
-            ([(anna, [])], [(carl, ["garment"])], True)
+            ([(anna, [])], [(carl, ["garment"])])
         """
         if not self._attributes:
-            return [(person, []) for person in people], [], False
+            return [(person, []) for person in people], []
         judgeable = {name for name, value in self._attributes.items()
                      if value is not None and name in self._attribute_sources
                      and self._attribute_sources[name].can_judge(name)}  # fmt: skip
-        confirmed, partly, checked = [], [], False
+        confirmed, partly = [], []
         for person, judgement in judge_people(people, self._attributes, self._attribute_sources):
-            not_told = judgeable & set(judgement.unchecked)
-            checked = checked or len(not_told) < len(judgeable)
+            for failure in judgement.failures:
+                self._perception_failed(failure)
             if judgement.fits:
-                (partly if not_told else confirmed).append((person, judgement.unchecked))
-        return confirmed, partly, checked
+                (partly if judgeable & set(judgement.unchecked) else confirmed).append((person, judgement.unchecked))
+        return confirmed, partly
 
     def _found(self, people, person_label):
         """Write the people found, those with the fewest unchecked attributes first, then (nearest) the nearest"""
@@ -364,9 +382,13 @@ class FindPeople(smach.State):
 
         if self._found_people_designator:
             self._found_people_designator.write(result_people)
-        if self._unchecked_attributes_designator:
-            self._unchecked_attributes_designator.write({person.uuid: unchecked for person, unchecked in people})
+        self._report(people)
         return 'found'
+
+    def _report(self, people):
+        """Write the search report, when asked: the people found with what could not be checked, what failed"""
+        if self._search_report_designator:
+            self._search_report_designator.write(PeopleSearchReport(list(people), list(self._perception_failures)))
 
     def _check_person_property(self, person, prop_name, prop_value):
         return check_person_property(person, prop_name, prop_value, self._strict, self._reverse)
@@ -391,7 +413,7 @@ class FindFirstPerson(smach.StateMachine):
                  look_range=(-np.pi/2, np.pi/2),
                  look_steps=8,
                  attributes=None,
-                 unchecked_attributes_designator=None):
+                 search_report_designator=None):
         """
         Initialization method
 
@@ -428,7 +450,7 @@ class FindFirstPerson(smach.StateMachine):
         :param look_steps: (int) (default: 8) How many steps does it take in that range
         :param attributes: (dict) (default: None) attributes of a description the person must fit, e.g.
             {'gesture': 'waving'}, each judged by the robot's source for it (robot_smach_states.util.attribute_sources)
-        :param unchecked_attributes_designator: (default: None) see FindPeople
+        :param search_report_designator: (default: None) see FindPeople
         """
         super(FindFirstPerson, self).__init__(outcomes=["found", "failed"])
         ds.is_writeable(found_person_designator)
@@ -453,7 +475,7 @@ class FindFirstPerson(smach.StateMachine):
                          look_range=look_range,
                          look_steps=look_steps,
                          attributes=attributes,
-                         unchecked_attributes_designator=unchecked_attributes_designator),
+                         search_report_designator=search_report_designator),
                      transitions={
                          'found': 'GET_FIRST_ITERATE',
                          'failed': 'failed'

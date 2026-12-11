@@ -150,7 +150,7 @@ class SegmentObjects(smach.State):
     Look at an entity and segment objects within the area desired.
     """
     def __init__(self, robot, segmented_entity_ids_designator, entity_to_inspect_designator,
-                 segmentation_area="on_top_of", fit_supporting_entity=True):
+                 segmentation_area="on_top_of", fit_supporting_entity=True, perception_failure_designator=None):
         """ Constructor
 
         :param robot: robot object
@@ -158,6 +158,10 @@ class SegmentObjects(smach.State):
         :param entity_to_inspect_designator: EdEntityDesignator indicating the (furniture) object to inspect
         :param segmentation_area: string defining where the objects are w.r.t. the entity, default = on_top_of
         :param fit_supporting_entity: Fit or not fit the supporting entity
+        :param perception_failure_designator: (default: None) writeable str designator, written with what failed in the
+            perception so that the robot could not look (ED's error_msg when its error_code is PERCEPTION_FAILED:
+            "Could not get image", "Could not segment: the segmentation models are still loading"), "" when it looked:
+            then no objects means none were seen
         """
         smach.State.__init__(self, outcomes=["done"])
         self.robot = robot
@@ -179,6 +183,11 @@ class SegmentObjects(smach.State):
         ds.is_writeable(segmented_entity_ids_designator)
         self.segmented_entity_ids_designator = segmented_entity_ids_designator
 
+        if perception_failure_designator is not None:
+            ds.check_resolve_type(perception_failure_designator, str)
+            ds.is_writeable(perception_failure_designator)
+        self.perception_failure_designator = perception_failure_designator
+
     def execute(self, userdata=None):
         entity_to_inspect = self.entity_to_inspect_designator.resolve()
         segmentation_area = self.segmentation_area_des.resolve()
@@ -195,6 +204,8 @@ class SegmentObjects(smach.State):
                                           fit_supporting_entity=self.fit_supporting_entity)
 
         segmented_object_ids = res.new_ids + res.updated_ids
+        if self.perception_failure_designator is not None:
+            self.perception_failure_designator.write(res.error_msg if res.error_code == res.PERCEPTION_FAILED else "")
 
         if segmented_object_ids:
             _color_info(">> Segmented %d objects!" % len(segmented_object_ids))
@@ -239,7 +250,7 @@ class Inspect(smach.StateMachine):
     Note that when inspecting a high entity the robot will end the Inspect in a high position.
     """
     def __init__(self, robot, entityDes, objectIDsDes=None, searchArea="on_top_of", navigation_area="",
-                 fit_supporting_entity=True, room=None):
+                 fit_supporting_entity=True, room=None, perception_failure_designator=None):
         """
         Constructor
 
@@ -251,6 +262,7 @@ class Inspect(smach.StateMachine):
             If left empty, NavigateToObserve is used.
         :param fit_supporting_entity: Fit or not fit the supporting entity
         :param room: EdEntityDesignator indicating the room in which the robot has to stay in
+        :param perception_failure_designator: (default: None) see SegmentObjects
         """
         smach.StateMachine.__init__(self, outcomes=['done', 'failed'])
 
@@ -277,7 +289,8 @@ class Inspect(smach.StateMachine):
 
             smach.StateMachine.add('SEGMENT',
                                    SegmentObjects(robot, objectIDsDes.writeable, entityDes, searchArea,
-                                                  fit_supporting_entity=fit_supporting_entity),
+                                                  fit_supporting_entity=fit_supporting_entity,
+                                                  perception_failure_designator=perception_failure_designator),
                                    transitions={'done': 'done'})
 
 
