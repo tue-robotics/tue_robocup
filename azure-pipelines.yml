@@ -65,6 +65,9 @@ stages:
     jobs:
       - job: ""  # This lets the job name be just the name of the matrix key
         condition: and(succeeded(), not(canceled()))
+        variables:
+          # Runtime expressions are only evaluated in variables and conditions, not inside scripts
+          BRANCH: $[ stageDependencies.package_selection.package_selection.outputs['set_branch.json_string'] ]
         strategy:
           matrix: $[ stageDependencies.package_selection.package_selection.outputs['matrix.json_string'] ]
         steps:
@@ -101,7 +104,6 @@ stages:
             inputs:
               targetType: inline
               script: |
-                BRANCH=$[ stageDependencies.package_selection.package_selection.outputs['set_branch.json_string'] ]
                 bash install-package.sh --package=${PACKAGE} --branch=${BRANCH} --commit=${BUILD_SOURCEVERSION} --pullrequest=${SYSTEM_PULLREQUEST_PULLREQUESTNUMBER:-false} --image="ghcr.io/tue-robotics/tue-env-ros-noetic"
             condition: and(succeeded(), not(canceled()))
           - task: Bash@3
