@@ -84,9 +84,12 @@ class Api(RobotPart):
         """
         Show an image on the HMI display interface
 
-        :param msg: rgb msg
+        :param msg: rgb msg; None (no camera frame, e.g. from get_rgb_depth_caminfo) shows nothing
         :param seconds: How many seconds you would like to display the image on the screen
         """
+        if msg is None:
+            rospy.logwarn("show_image_from_msg: no image to show")
+            return
         compressed_image_msg = self.cv_bridge.cv2_to_compressed_imgmsg(self.cv_bridge.imgmsg_to_cv2(msg, "bgr8"))
         self._show_image(compressed_image_msg, seconds)
 

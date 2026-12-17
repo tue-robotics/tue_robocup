@@ -5,7 +5,9 @@ the subject is in it, and that it answers UNKNOWN with the reason, never an exce
 """
 
 import json
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import cv2
@@ -30,7 +32,7 @@ GARMENT = {"garment": ("jacket", "shirt", "sweater")}
 #: A 640 x 480 camera with focal length 500
 CAMERA_INFO = CameraInfo(width=640, height=480, K=[500, 0, 320, 0, 500, 240, 0, 0, 1],
                          P=[500, 0, 320, 0, 0, 500, 240, 0, 0, 0, 1, 0])  # fmt: skip
-NOW = rospy.Time(100)
+NOW = rospy.Time(10000)
 #: Where the person is in ED's picture of them
 PERSON_REGION = region(200, 100, 280, 300)
 
@@ -38,8 +40,9 @@ PERSON_REGION = region(200, 100, 280, 300)
 class FakeJob(object):
     """Answers every request with the same JSON and records (instructions, question, the picture's shape)"""
 
-    def __init__(self, answer, error=None):
+    def __init__(self, answer, error=None, timeout=20.0):
         self.answer, self.error, self.requests = answer, error, []
+        self.timeout = timeout  # what the job's backend waits, as llm_client's Job
 
     def generate(self, system_prompt, messages, schema, schema_name="answer", images=None, timeout=None):
         picture = cv2.imdecode(np.frombuffer(images[0], np.uint8), cv2.IMREAD_COLOR)
@@ -116,8 +119,27 @@ class TestDescribe(VlmPartTest):
         self.assertIn("The picture shows the object.", job.requests[0][1])
         self.assertNotIn("coke", job.requests[0][1])
 
+    def test_an_objects_picture_counts_longer_than_a_persons(self):
+        ages = {"person": 5.0, "object": 300.0}  # people move, objects seldom (vlm.yaml picture.max_age)
+        self.ed_picture(age=60.0)
+        job = FakeJob({"garment": {"value": "unknown", "words": ""}})
+        self.part(job, mock_vlm_config(max_picture_age=ages)).describe(entity("coke-1", "coke"), GARMENT)
+        self.perception.get_rgb_image_and_info.assert_not_called()  # ED's picture of a minute ago
+        self.ed_picture(age=10.0)
+        description = self.part(FakeJob({}), mock_vlm_config(max_picture_age=ages)).describe(
+            entity("person-1", "person", shape=False), GARMENT
+        )
+        self.assertIn("no picture of person-1 of the last 5.0 s", description.failure)
+
+    def test_a_picture_that_always_counts_is_used_at_any_age(self):
+        self.ed_picture(age=9000.0)  # 2.5 hours
+        job = FakeJob({"garment": {"value": "unknown", "words": ""}})
+        config = mock_vlm_config(max_picture_age={"person": 5.0, "object": float("inf")})
+        self.part(job, config).describe(entity("coke-1", "coke"), GARMENT)
+        self.perception.get_rgb_image_and_info.assert_not_called()
+
     def test_without_a_recent_picture_furniture_is_found_in_the_camera_image(self):
-        self.ed_picture(age=10.0)  # older than max_picture_age (5 s)
+        self.ed_picture(age=400.0)  # older than an object's max_picture_age (300 s)
         job = FakeJob({"garment": {"value": "unknown", "words": ""}})
         self.part(job).describe(entity("cabinet", "cabinet"), GARMENT)
         self.assertEqual((540, 180), job.requests[0][2])  # the projected 150 x 450 with 10 %
@@ -130,6 +152,25 @@ class TestDescribe(VlmPartTest):
             description = self.part(job).describe(entity("person-1", "person", shape=False), GARMENT)
             self.assertEqual((UNKNOWN, []), (description.value("garment"), job.requests))
             self.assertIn("no picture of person-1", description.failure)
+
+    def test_a_request_out_of_the_callers_time_is_out_of_time_not_a_broken_model(self):
+        # the final check of P4 (r1 F3): a search's deadline that cuts a request is the search running out of time
+        part = self.part(FakeJob({}, error=BackendError("read timed out", unavailable=True, timed_out=True)))
+        check = part.check("is the person waving?", entity("person-1", "person"), timeout=2.0, recent_picture=True)
+        description = part.describe(entity("person-1", "person"), GARMENT, timeout=2.0)
+        self.assertEqual((UNKNOWN, True, True), (check.answer, check.out_of_time, description.out_of_time))
+        self.assertIn("read timed out", check.failure)
+        self.assertTrue(part._operational)
+        # without a time of the caller's, a request that times out is a model that does not answer
+        part.describe(entity("person-1", "person"), GARMENT)
+        self.assertFalse(part._operational)
+
+    def test_a_request_out_of_a_time_no_shorter_than_the_jobs_is_a_model_that_does_not_answer(self):
+        # design review: a model that hangs under a caller's deadline is reported, not taken for the caller's time
+        part = self.part(FakeJob({}, error=BackendError("read timed out", unavailable=True, timed_out=True)))
+        description = part.describe(entity("person-1", "person"), GARMENT, timeout=20.0)  # the job's own 20 s
+        self.assertEqual((False, False), (description.out_of_time, part._operational))
+        self.assertIn("read timed out", description.failure)
 
     def test_an_unreachable_model_gives_unknown_and_the_part_is_not_operational_until_it_answers(self):
         part = self.part(FakeJob({}, error=BackendError("no connection", unavailable=True)))
@@ -190,6 +231,30 @@ class TestDescribe(VlmPartTest):
         self.assertEqual(UNKNOWN, description.value("garment"))
         self.assertIn("no vlm job", description.failure)
 
+    def test_questions_from_several_threads_set_the_part_up_once(self):
+        # 37w: a person search asks about everyone at once; the first questions race to set the part up
+        made = []
+
+        def slow_job(name):
+            time.sleep(0.2)  # long enough for the other threads to arrive while the first one sets up
+            made.append(name)
+            job = FakeJob({"seen": "", "answer": "yes"})
+            job.describe = lambda: "fake vlm job"  # the part logs which model it uses
+            return job
+
+        part = Vlm("hero", self.tf, self.perception, self.ed, config=mock_vlm_config())  # the job made at first use
+        with mock.patch("llm_client.for_job", side_effect=slow_job):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                answers = list(pool.map(lambda i: part.check("Is the person waving?", entity("person-{}".format(i),
+                                                                                             "person"),
+                                                             recent_picture=True).answer, range(4)))  # fmt: skip
+        self.assertEqual(([YES] * 4, ["vlm"]), (answers, made))
+
+    def test_a_wrong_argument_gives_unknown_not_an_exception(self):
+        for attributes in (None, 3):
+            result = self.part(FakeJob({})).describe(entity("person-1", "person"), attributes)
+            self.assertIn("wrong call", result.failure)
+
     def test_a_robot_without_its_vlm_files_gives_unknown_not_an_exception(self):
         part = Vlm("hero", self.tf, self.perception, self.ed, job=FakeJob({}))  # the config from the bringup
         with mock.patch.dict("os.environ", {"ROBOT_BRINGUP_PATH": "/nonexistent_bringup"}):
@@ -227,6 +292,13 @@ class TestCheck(VlmPartTest):
         self.assertEqual((YES, None), (result.answer, result.failure))
         self.ed.get_entity_info.assert_called_once_with("person-1", GetEntityInfoRequest.WHOLE_IMAGE)
         self.perception.get_rgb_image_and_info.assert_not_called()
+        self.assertIn("The person is in the middle of the picture.", job.requests[0][1])
+
+    def test_a_person_is_named_as_describe_names_them(self):
+        # the robot's word for a person (vlm.yaml subjects), so that a caller need not repeat it
+        job = FakeJob(self.ANSWER)
+        result = self.part(job).check("Is the person waving?", entity("person-1", "person"), recent_picture=True)
+        self.assertEqual((YES, None), (result.answer, result.failure))
         self.assertIn("The person is in the middle of the picture.", job.requests[0][1])
 
     def test_the_questions_about_a_person_are_read_once_per_set_of_attributes(self):

@@ -92,6 +92,7 @@ class Hero(robot.Robot):
         self.z_over = 0.4  # height the robot should look over the surface
         self.z_hh = 0.9  # height of the robots head at z_arm=0
         self.torso_to_arm_ratio = 2.0  # motion of arm/motion of torso
+        self.z_arm_down = 0.05  # a torso (arm lift) above this is raised (the reset and carrying poses have 0.01)
 
         self.configure()
 
@@ -108,16 +109,20 @@ class Hero(robot.Robot):
         # check whether moving the arm is necessary
         if z_head < 1.3:
             rospy.logdebug("Entity is low enough. we don't need to move the arm")
+            # an arm raised for a high area before (at the same place: no drive lowered it) hides the camera's view
+            if self.torso.get_position()[0] > self.z_arm_down:
+                self.go_to_driving_pose()
+                self.get_arm(required_goals=['carrying_pose']).wait_for_motion_done()
             return True
 
         # saturate the arm lift goal
         z_arm = (z_head - self.z_hh) * self.torso_to_arm_ratio
-        z_arm = min(0.69, max(z_arm, 0.0))  # arm_lift_joint limit
+        z_arm = min(self.torso.upper_limit[0], max(z_arm, 0.0))  # the torso's (arm lift's) limit, skills.yaml
 
         arm = self.get_arm(required_goals=['arm_out_of_way'])
 
         # noinspection PyProtectedMember
-        pose = arm._arm.default_configurations['arm_out_of_way']
+        pose = list(arm._arm.default_configurations['arm_out_of_way'])  # a copy: the arm keeps its own pose
         pose[0] = z_arm
         # noinspection PyProtectedMember
         arm._arm._send_joint_trajectory([pose])
@@ -160,10 +165,10 @@ class Hero(robot.Robot):
 
         # saturate the arm lift goal
         z_arm = (z_head - self.z_hh) * self.torso_to_arm_ratio
-        z_arm = min(0.69, max(z_arm, 0.0))
+        z_arm = min(self.torso.upper_limit[0], max(z_arm, 0.0))  # the torso's (arm lift's) limit, skills.yaml
 
         # noinspection PyProtectedMember
-        pose = arm._arm.default_trajectories['prepare_grasp']
+        pose = [list(point) for point in arm._arm.default_trajectories['prepare_grasp']]  # a copy: the arm keeps its own
         pose[1][0] = z_arm
         # noinspection PyProtectedMember
         arm._arm._send_joint_trajectory(pose)

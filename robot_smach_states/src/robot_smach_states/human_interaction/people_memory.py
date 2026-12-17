@@ -5,9 +5,10 @@ all of them (LLM_PLANNING_DISCUSSION.md 37x).
 ED gives the unknown people of every detection new ids and removes those of the detection before (the leak fix), so
 the same person seen at two head angles is two unrelated entities. The memory links them by where they are in the map:
 a new detection is a remembered person when it is within a gate of where they were, the gate growing with the time
-since they were seen (people move); the pairs are chosen one to one, nearest first (scipy's linear_sum_assignment). A
-face label (the name face recognition gave) decides when both have one: the same label is the same person wherever,
-another label never. The memory keeps no image: only the latest entity, when it was seen and the judgement.
+since they were seen (people move) up to a limit; the pairs are chosen one to one, nearest first (scipy's
+linear_sum_assignment). A face label (the name face recognition gave) decides when both have one: the same label is the
+same person wherever, another label never. The memory keeps no image: only the latest entity, when it was seen and the
+judgement.
 """
 
 import numpy as np
@@ -47,14 +48,21 @@ class PeopleMemory(object):
         person, with the new entity and the judgement kept)
     """
 
-    def __init__(self, gate=0.6, gate_growth=0.1):
+    def __init__(self, gate=0.6, gate_growth=0.1, max_gate=0.8):
         """
         :param gate: metres between a detection and where a person was seen, at most, to be that person (two people
             are rarely closer; depth noise and the keypoint used as the person's centre stay under it)
         :param gate_growth: metres per second the gate grows with the time since the person was seen (people move)
+        :param max_gate: metres the gate grows to at most, so that someone new where a person was long ago is someone
+            new (37x: about 0.5-0.8 m)
+
+        The gate is the largest distance on the map at which a detection can still be a remembered person: a radius
+        around where the person was last seen. Example: anna seen at (2, 0) 3 s ago -> the gate is 0.6 + 3 x 0.1 =
+        0.9, at most 0.8 m; a detection at (2.5, 0) (0.5 m away) is anna, one at (3, 0) (1 m away) is someone new.
         """
         self._gate = gate
         self._gate_growth = gate_growth
+        self._max_gate = max_gate
         #: list of RememberedPerson, in the order first seen
         self.people = []
 
@@ -86,6 +94,7 @@ class PeopleMemory(object):
         face, remembered_face = _face(entity), _face(person.entity)
         if face and remembered_face:
             return 0.0 if face == remembered_face else _NO_PAIR
-        distance = entity.pose.frame.p - person.entity.pose.frame.p
-        distance = (distance.x() ** 2 + distance.y() ** 2) ** 0.5  # on the floor: a centre's height varies with posture
-        return distance if distance <= self._gate + self._gate_growth * (now - person.seen) else _NO_PAIR
+        # on the floor: a centre's height varies with posture
+        distance = entity.distance_to_2d(person.entity.pose.frame.p)
+        gate = min(self._gate + self._gate_growth * (now - person.seen), self._max_gate)
+        return distance if distance <= gate else _NO_PAIR

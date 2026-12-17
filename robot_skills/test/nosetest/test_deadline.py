@@ -40,8 +40,10 @@ class TestDeadline(unittest.TestCase):
     def test_a_timeout_is_the_time_left_and_at_least_the_minimum(self):
         step = Deadline.in_seconds(10.0)
         self.assertEqual(10.0, step.timeout())
+        self.now = 109.99  # a few milliseconds left: still a usable timeout, never 0
+        self.assertEqual(module.MIN_TIMEOUT, step.timeout())
         self.now = 115.0
-        self.assertEqual((0.0, 1.0), (step.timeout(), step.timeout(at_least=1.0)))
+        self.assertEqual(module.MIN_TIMEOUT, step.timeout())
 
 
 if __name__ == "__main__":

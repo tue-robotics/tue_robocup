@@ -839,7 +839,8 @@ every user and regression tests pinning what each relies on, green on the old co
    (seconds_to_ask_a_person) measured.
 3b. The photo evaluation with the robot's own person questions (hero_bringup vlm_person_questions.md, 37w): the checks
    of the robot, with several people per photo; then the questions' wording tuned if needed.
-5. On the real robot later: every new face kept in ED by face auto-enrolment, the possible leak (#32, the user asked
+5. On the real robot later (pending; collected with every older robot test in LLM_PLANNING_DISCUSSION.md 4.5, to run in
+   one session): every new face kept in ED by face auto-enrolment, the possible leak (#32, the user asked
    to list it, 2026-12-11); HERO2's GPU total with the model server at parallel 4, context 65536 (37w), and the time
    per look; the rectified image and its camera info, partly hidden people (#30), latency on HERO2,
    stale frames (#31).
@@ -1159,3 +1160,154 @@ Most findings are fixed; what is open, to plan with the user:
 - 2026-12-11, the user chose (b): keep driving to each person; seconds_to_ask_a_person 45 (HERO, Mockbot), the find
   step's limit 180 s (step_limits.py). Tests unchanged in outcome (action_server 218, robot_skills 85, known failures).
 
+- 2026-12-11, area 11.2: an independent review of all of P4f by four fresh reviewers (reports in the session
+  scratchpad review11/: r1 VLM library and part, r2 person search, r3 action server, r4 perception), every finding
+  checked with a probe or step by step. 38 findings, no regression for the challenges (FindPeople without attributes
+  unchanged). Triage:
+  - Fix (within the agreed decisions): r1 F1 a subject too small is an honest unknown, not a failure; r1 F2 describe
+    with a wrong argument raises into the skill; r1 F3 / r2 F3 a request cut short by the search's own deadline is no
+    perception failure and does not mark robot.vlm not operational; r1 F6 the subject words ("the person") and r1 F8
+    MIN_VISIBLE_PART, TF_TIMEOUT in Python, belong in vlm.yaml; r1 F7 two normalise functions (reuse one); r1 F10
+    no test of the part from several threads; r1 F11, F12 docs; r2 F1 the memory's gate unbounded (cap it, 37x: about
+    0.5-0.8 m); r2 F2, F4 / r3 F2 a search out of time drops who might fit, and the look again reports one view only
+    (37y: the report from the memory; 37v: up to 2 asked); r2 F5 new people judged nearest first; r2 F6 who might fit
+    asked nearest first (37v); r2 F7 a copy of VectorStamped.from_framestamped; r3 F1 a cancel while driving to a
+    person still asks and listens (past the stop grace); r3 F3 the real-model replan cases for 37t; r3 F6 a person
+    confirmed by every source is asked about an attribute no source judges; r3 F7 spoken sentences with raw ids
+    (spoken_name); r3 F8 `hmi` not in find's required skills; r3 F9 tests of a stop while asking and of the
+    effect-check limit; r3 F10 GLOSSARY reasons; r4 P1 a YOLO/SAM exception is no PERCEPTION_FAILED; r4 P2 a failed
+    transform in the people plugin returns success with nobody, after removing the unknown people; r4 P3, P4 tests
+    (the updater's early stop and error code; failed_properties through the 3D recognizer); r4 P5 sim_people's own
+    pinhole check and a hard-coded field of view; r4 P6 a single-dict objects file; CI: action_server's new doctest
+    test imports open_door.py, which needs challenge_storing_groceries, never declared (since 2021).
+  - For the user (reasons and wording): r2 F8 / r3 F4 a search or object find out of time: which reason; r3 F5 a room
+    with no place to search: which reason; r1 F9 a test of HERO's own VLM files (hero_bringup CI).
+  - Noted, not fixed now: r1 F4 the camera wait, tf and ED calls inside robot.vlm not bounded by the deadline (item D);
+    r1 F5 in simulation a request's timeout counts wall seconds, the deadline simulated seconds.
+- 2026-12-11, area 11 fix round of the review (not committed, waiting for the user's review), decisions 37z:
+  - VLM: a subject too small is an honest unknown (reason in the answer's words, no failure); a wrong describe call
+    gives unknown with "wrong call"; robot_skills uses robocup_knowledge's `normalize` (the VLM's copy removed);
+    vlm.yaml `subjects` (the robot names a person or an object; the part names a person also in check, VlmSource and
+    the photo evaluation no longer repeat it), `views.min_visible_part`, `picture.tf_timeout` (were Python constants);
+    the dead "the subject" defaults removed (a view of a subject needs its name); `Deadline.timeout()` always at least
+    MIN_TIMEOUT (1 s) for every caller; tests: several threads set the part up once (fails without the lock).
+  - Person search: PeopleMemory's gate capped (max_gate 0.8 m); a search without a confirmed person reports everyone
+    who might fit from the memory, nearest first (37v, 37y), after one look again at the nearest; the report has
+    `out_of_time` (37z); new people judged nearest first; who might fit ordered by distance only; the find passes
+    no search_timeout of its own (the step's deadline bounds it, 37z); VectorStamped.from_framestamped reused.
+  - Find action: a stop while driving to a person asks nobody; who might fit only in what no source can see is not
+    asked; a person search out of time, or an object search whose deadline passed between places: `timeout` with
+    `searched` and what was not looked at; a room with no place to search: `not_found`, "I know no place in the
+    kitchen to look for a coke"; places said by spoken_name (which now also takes a place id); `hmi` required; the
+    server keeps `searched` when it stops a step; action_server exec_depends on challenge_storing_groceries (the
+    doctest test of P4f imports open_door.py; CI failed on it).
+  - Perception: a YOLO/SAM exception is the segmentation's error (PERCEPTION_FAILED); the people plugin looks up the
+    camera's transform once, before removing anyone, and fails without removing when it is missing (plugin
+    `tf_timeout`, HERO 0.5); sim_people decides "in view" with PinholeCameraModel (the Xtion defaults removed); a
+    one-entry objects file is read.
+  - Tests: the replan cases of 37t/37u (llm_replan_eval.py: not_found looks once more, not_found twice asks,
+    perception_failed looks only where it failed); GLOSSARY reasons. Not unit-tested, honestly: a model that throws
+    in the segmentation (needs a failing model), the updater's early stop (covered by simulation T7), the 3D
+    recognizer copying failed_properties (robot session).
+  - Suites (known failures only): robot_smach_states 220, robot_skills 88, action_server 227, conversation_engine 38,
+    people_recognition_2d 3 / 3d 33, ed_python 19; ED gtests pass; black clean; lint: no new problems.
+  - Photo evaluation, local Qwen3.5-4B on this laptop (11.3): describe crop 0.87, check 0.95-0.96, the robot's person
+    questions 0.88 balanced (pose 1.00, garment 0.90, colour 0.81 with a label artifact, gesture 0.79: left/right);
+    4 photos of one person, so an example; photos with several people still needed.
+- 2026-12-12, area 11.4 simulation (impuls, SIM_TRUE_POSE, judged on Gazebo's truth; scripts in the session scratchpad
+  sim11/):
+  - T7 ED right after start: PERCEPTION_FAILED "the segmentation models are still loading", nothing deleted; 1.1 s
+    later SUCCESS. Pass.
+  - T2 the VLM down (no model server), find by garment: the failure recorded, HERO drove to the one person who might
+    fit and asked; no answer; `perception_failed` in 80.5 s (limit 180). Pass; the spoken report said "said no" for
+    no answer and read the raw HTTP error out: fixed (below).
+  - T4 61 person detections: ED keeps 1 person entity, ED's memory 533-537 MB. Pass (the leak fix holds).
+  - T6 a search without a description (as the challenges): found at (12.43, 2.40) = the truth. Pass.
+  - T9 colour with the people pipeline and a person whose colour extractor failed (world_people with
+    failed_properties): reported as might fit, "the people pipeline could not measure shirt_colors"; the failure
+    travels through ED and ed_python. Pass.
+  - T10 two people, find by garment (cloud VLM): each person judged once over the sweep (3 and 2 sightings, 1 check
+    each); the t-shirt person "does not fit"; the pictureless person asked; 95 s. Pass. One detection failed: the
+    image was 11 s old (#31), so the people plugin had no transform; reported now (r4 P2) instead of "nobody".
+  - T8 a find in the dining room: per place correct ("I couldn't find a coke at the dinner table and the cabinet. I
+    could not get to the bookcase", reason unreachable). The simulated detector labelled the coke cans "apple" (4
+    objects, all apples): an honest not found of a detector that is wrong (as #21). A room of 3 places took 159 s of
+    the find's 180 s: too little margin for normal operation (37z), for the user.
+  - T11 a person find in the kitchen without kitchen_waypoint: FindPersonInRoom drives to the room itself. Pass.
+  - T1 the VLM scenario (vlm_sim_test, cloud) x3: 27/29/22 correct. The person finds: run 1 all right; runs 2-3 the
+    narrow sweep (look_range +-0.3, 2 looks) saw nobody in some looks (the placed robot's heading varies), and in run 3
+    the VLM was shown pictures without the person: the simulated detector used the latest transform for a stale image
+    (#31), so the box was off; fixed (no fallback). The "not in view" failures of the dinner table and the closet's
+    shelves: HERO's torso is not raised to look at a high or near area (look_at_segmentation_area raises it only for
+    AMIGO, by name): for the user. vlm_sim_test.py (skill) updated to the search report.
+  - T3 a typed command end to end (conversation engine, Claude planner): "find the person wearing a white t-shirt in
+    the kitchen": first look could not confirm (stale-frame picture), asked, no answer, not_found; the planner looked
+    once more (37t) and found her. Pass; "found someone at the kitchen" -> "in" fixed.
+  - T5 a cancel during an effect check: a unit test (the task ends cancelled, the server takes the next).
+  - Fixed after the simulation: who did not answer is said ("of the 2 I asked, 1 said no and 1 did not answer"); a
+    short spoken sentence for a perception failure (details in the log and the reason); "in" a room; the simulated
+    detector reports nobody without the transform of the image's time. CI: action_server and people_recognition_3d
+    needed an undeclared dependency each (challenge_storing_groceries; python_orocos_kdl): declared.
+  - Open, for the user: #31 (stale frames of get_rgb_depth_caminfo) now seen twice in simulation; FindPersonInRoom
+    turns a failed drive into not_found (before P4f; seen twice); HERO's torso for high and near areas; the find's step
+    limit (159 s seen of 180).
+  - Fix round 2 (2026-12-12, the user: "yes to 1-4", decision 37za), each with a test shown to fail on the old code:
+    (1) #31 fixed at the source (KNOWN_ISSUES #31: every caller checked; `ed.detect_people` and
+    `hmi.show_image_from_msg` take a missing frame as nobody / nothing to show); (2) FindPersonInRoom `unreachable`;
+    (3) `look_at_segmentation_area` asks the robot's own inspect pose (`move_to_inspect_pose`, the seam Inspect and
+    storing groceries' shelves use) at the point it looks at (`segmentation_area_point`, shared with RiseForInspect);
+    AMIGO's spindle moved into `Amigo.move_to_inspect_pose`; (4) the find's limit 300 s.
+    Found while testing them, fixed the same way: HERO's inspect pose left the arm raised for a later low look at the
+    same place (the raised arm filled the fridge picture: "a close-up of rounded white blocky shapes"), and changed
+    the arm's own `arm_out_of_way` pose in place (every later arm_out_of_way, e.g. move_to_hmi_pose, raised the arm):
+    a low look now lowers a raised arm, the pose is copied (hero_skills tests). A check's subject counts as in view
+    also when it fills `min_visible_part` of the image: large furniture seen up close was "not in view" (the dinner
+    table at 1.3 m had 50-62% of its box in the image: its checks were flaky; the fridge 48% while it filled 66%).
+    "I found a apple": robot_smach_states `with_article` (the a/an rule of described_person, now shared).
+  - Simulation after round 2 (cloud VLM):
+    T1 vlm_sim_test: people 7/7 finds, 4/4 descriptions (before: 2/7 finds); checks 7 correct, 1 declined (bowl or
+    plate on the top shelf: honest), 1 "not in view" (the closet 1.76 m high at 1.1 m: 58% of its box, 50% of the
+    image, at the limit: one picture cannot show all of it); fact (open fridge) correct; object descriptions 16
+    correct, 1 declined (a banana), 2 "not in view" (the camera fallback, below; not reproduced: 3/3 right after).
+    T12 hand-over to the person in a t-shirt: the simulated grasp failed ("I could not pick up the apple"; truth:
+    nothing held), then the robot was boxed in at the table ("I could not get to the dinner table"): both honest;
+    the person part was tested on its own (T13). T13 find the person in a t-shirt in the kitchen: the VLM said yes
+    ("a short-sleeved white t-shirt"), found in 137 s, the person really there; with the local model server not
+    running: "part of my perception failed" (correct); boxed in: "I could not get to the kitchen", reason
+    unreachable (fix 2), after 292 s of navigation retrying (row D: navigation does not get the step's deadline).
+    T8 a coke in the dining room: "I couldn't find a coke at the dinner table": the simulated detector labelled the
+    3 cokes there "apple" (the COCO detector has no coke class, LLM_PLANNING_DISCUSSION.md 3.1; P2/P3); the cabinet and bookcase unreachable (boxed in); 78 s.
+  - Open, for the user: ED's picture of an object counts for 5 s (`picture.max_age`, set for people who move); a
+    look's third object is described after ~6 s with the cloud VLM (later with the local one), so describe falls back
+    to the camera image. A per-kind age (objects longer) is a design choice. A tall piece of furniture seen close
+    fits no picture: a check about it is unknown; looking at it in parts is a feature for later. Grasping and the
+    boxed-in robot in simulation keep the hand-over end to end untested (robot session, §4.5).
+  - Round 3 (2026-12-13, the user's answers to the open points):
+    (5) `picture.max_age` per kind: person 5 s, object 300 s, `.inf` for always (decision 37zb). (6) Looking at tall
+    furniture in parts: the loop over a place's inspect areas exists three times (storing groceries `InspectAreas`,
+    cleanup `CleanInspect`, the find's one machine per area), each built from the shared `RiseForInspect` +
+    `SegmentObjects`; no generic state, and the fact check looks once. Recorded as item P6 (order of work), to design.
+    (4) ed_sensor_integration's CI: locally the TensorRT archive fails to unpack (`Can't create
+    'TensorRT-10.16.1.11/lib/stubs'`) on a disk with 26 GB free. Rerun with 39 GB free (after removing my
+    unused CI images): build PASSED, tests PASSED (23), the run needed 27 GB at its peak, so the disk
+    was the cause. GitHub's CI of feature/llm (2026-11-26) failed after 5 minutes; its log needs a GitHub login.
+  - Simulation with the local VLM (Qwen3.5-4B, HERO's settings except gpu_layers auto and 16384 tokens on the
+    development laptop's 4 GB RTX 3050: requests 5.6-18.9 s, median 11.8 s, 26 requests):
+    T1: people 7/7 finds correct (as with Claude), descriptions 3 of 4 attributes right per person (a white t-shirt
+    in shade said gray); checks 5 correct, 2 declined (the fridge from 0.5 m shows only white blocks: honest; a
+    cereal box "resembles a coke can"), 2 wrong (a cup on the dinner table: there is none, a coke can taken for one;
+    no bowl in the closet: the top shelf's bowl taken for a plate-like shelf item); facts: (open fridge) correct;
+    object attributes 22 correct, 3 declined, 2 wrong (a bottle called hair gel). Same behaviour as with Claude
+    (every path answered, "unknown" when it cannot tell), lower accuracy on small or ambiguous objects.
+    Pick-up then hand-over to the person in a t-shirt (3 runs): found "an apple", the grasp planning failed
+    ("grasp precompute goal failed": the apples lie 0.5-0.8 m from the table edge, the base stopped 0.79 m from the
+    apple) and knocked coke-4 off the table (KNOWN_ISSUES #17); placed elsewhere the robot was boxed in. Honest
+    reports every time; the hand-over itself not reached in simulation (robot session).
+    Find the person in a t-shirt in the kitchen, then go to them: found, then the drive was `unreachable`
+    ("Navigating to area 'near' of entity ... isn't possible, because it doesn't have a shape"): navigate-to "it"
+    used the area 'near', which an ED person does not have. Fixed (decision 37zc): navigate-to drives to within
+    0.7 m of a person also when the person is "it" after a find. And the report said "I found someone in the
+    kitchen": the find wrote the id "someone" into an unnamed person, so its "a person" and "They told me they are"
+    sentences never ran. Fixed: the id stays empty; a person found by checks alone is told as described. After both:
+    "I found the person wearing a t-shirt in the kitchen. I successfully navigated." in 128 s, 0.45 m from the person
+    (truth). Each fix has a test that failed on the old code.

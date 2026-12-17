@@ -67,7 +67,7 @@ Example: pick-up of {category: fruit} failed, reason grasp failed, found apple-3
 _Avoid_: result, status
 
 **Reason**:
-Why a step did not succeed, from a fixed list: not found, unreachable, grasp failed, place failed, gripper full, person lost, no answer, not possible, timeout, cancelled, crashed.
+Why a step did not succeed, from a fixed list: not found, perception failed (it could not look: a perception module reported its own failure), unreachable, grasp failed, place failed, gripper full, person lost, no answer, not possible, timeout, cancelled, crashed.
 _Avoid_: error, error code, failure mode
 
 **Replan**:

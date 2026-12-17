@@ -13,23 +13,28 @@ import smach
 
 # TU/e Robotics
 from ed.entity import Entity
+from robot_skills.util.deadline import Deadline
 
 import robot_smach_states.util.designators as ds
 from pykdl_ros import VectorStamped
 from robot_smach_states.designator_iterator import IterateDesignator
 from robot_smach_states.navigation.navigate_to_symbolic import NavigateToRoom
 from robot_smach_states.navigation.navigate_to_waypoint import NavigateToWaypoint
-from robot_skills.util.deadline import Deadline
-from robot_smach_states.util.attribute_sources import judge_attributes, person_attribute_sources
-from .people_memory import PeopleMemory
+from robot_smach_states.util.attribute_sources import (
+    judge_attributes,
+    person_attribute_sources,
+)
 from robot_smach_states.world_model.world_model import UpdateDestEntityPoseWithSrcEntity
 
+from .people_memory import PeopleMemory
 
-#: What a person search reports besides the people it found (LLM_PLANNING_DISCUSSION.md 37t, 37v): `people`, the people
-#: found in the order written, each with the attributes that could not be checked of them, [(Entity, [attribute, ...])];
-#: `perception_failures`, what failed in the perception during the search ("no camera image", "the people detector",
-#: "the VLM: ..."), empty when nothing did. A failed search reports no people.
-PeopleSearchReport = namedtuple("PeopleSearchReport", ["people", "perception_failures"])
+#: What a person search reports besides the people it found (LLM_PLANNING_DISCUSSION.md 37t, 37v, 37z): `people`, the
+#: people found in the order written, each with the attributes that could not be checked of them,
+#: [(Entity, [attribute, ...])]; `perception_failures`, what failed in the perception during the search ("no camera
+#: image", "the people detector", "the VLM: ..."), empty when nothing did; `out_of_time`, whether the search ended
+#: before it had looked everywhere and judged everyone it saw (a malfunction, 37z). A failed search reports no people.
+PeopleSearchReport = namedtuple("PeopleSearchReport", ["people", "perception_failures", "out_of_time"],
+                                defaults=(False,))
 
 
 def _lower(value):
@@ -210,6 +215,7 @@ class FindPeople(smach.State):
             ds.check_type(search_report_designator, PeopleSearchReport)
         self._search_report_designator = search_report_designator
         self._perception_failures = []  # of the running search
+        self._out_of_time = False  # of the running search
 
         self._robot = robot
 
@@ -274,6 +280,7 @@ class FindPeople(smach.State):
         i = 0
         attempts = 0
         self._perception_failures = []
+        self._out_of_time = False
         self._memory = PeopleMemory()
 
         while not rospy.is_shutdown() and attempts < self._attempts and not self._deadline.passed():
@@ -291,20 +298,24 @@ class FindPeople(smach.State):
                 return self._found(confirmed, person_label)
             rospy.logwarn("Could not find people meeting the requirements")
 
+        # the deadline came before every look, or cut the questions of one (37z)
+        self._out_of_time = self._out_of_time or attempts < self._attempts
         # Nobody fitted for certain in the whole search. Look again at the nearest person who might (the people of
         # earlier looks are no longer in the world model: each detection replaces the unknown people of the one
         # before); who is seen again keeps their judgement, so nobody is judged twice
-        for person in self._might_fit():
+        might_fit = self._might_fit()
+        if might_fit and not self._deadline.passed():
             if self.preempt_requested():
                 return self._stopped()
-            if self._deadline.passed():
-                rospy.logwarn("No time left to look again at who might fit")
-                break
-            confirmed, partly_checked = self._judged(self._seen(self._people_in_view(person.entity.pose)))
-            if confirmed or partly_checked:
-                return self._found(confirmed or partly_checked, person_label)
+            confirmed, _ = self._judged(self._seen(self._people_in_view(might_fit[0].entity.pose)))
+            if confirmed:
+                return self._found(confirmed, person_label)
+        # Everyone of the whole search who might fit, nearest first, from the memory (37v, 37y): the caller asks them
+        might_fit = self._might_fit()
+        if might_fit:
+            return self._found([(person.entity, person.judgement.unchecked) for person in might_fit], person_label)
 
-        rospy.logwarn("Exceeded trial or time limit")
+        rospy.logwarn("Nobody found{}".format(" before the deadline" if self._out_of_time else ""))
         self._report([])
         self._robot.head.close()
         rospy.sleep(2.0)
@@ -319,13 +330,13 @@ class FindPeople(smach.State):
         :param head_goal: VectorStamped to look at, or a person's FrameStamped pose (their position)
         """
         if not isinstance(head_goal, VectorStamped):
-            head_goal = VectorStamped(head_goal.frame.p, head_goal.header.stamp, head_goal.header.frame_id)
+            head_goal = VectorStamped.from_framestamped(head_goal)
         self._robot.head.look_at_point(head_goal)
         self._robot.head.wait_for_motion_done()
 
         found_people_ids = []
         self._image_data = self._robot.perception.get_rgb_depth_caminfo()
-        if self._image_data:
+        if all(message is not None for message in self._image_data):  # (None, None, None) when none came
             success, found_people_ids = self._robot.ed.detect_people(*self._image_data)
             if not success:
                 self._perception_failed("the people detector")
@@ -371,6 +382,7 @@ class FindPeople(smach.State):
 
     def _stopped(self):
         """The search was asked to stop: it reports what it has (nobody found) and fails"""
+        self._out_of_time = False
         self._report([])
         return 'failed'
 
@@ -393,13 +405,17 @@ class FindPeople(smach.State):
         """
         if not self._attributes:
             return [(person.entity, []) for person in remembered], []
-        new = [person for person in remembered if person.judgement is None]
-        timeout = self._deadline.timeout(at_least=1.0)
+        # The nearest first (37y): everyone is asked at once, but the model server answers a few at a time (its slots).
+        # When the deadline cuts the judging, the nearest people, whom the robot would go to first, are judged.
+        new =self._nearest_first([person for person in remembered if person.judgement is None],
+                                  lambda person: person.entity)  # 37y
+        timeout = self._deadline.timeout()
         for person, (_, judgement) in zip(new, judge_people([p.entity for p in new], self._attributes,
                                                             self._attribute_sources, timeout)):  # fmt: skip
             person.judgement = judgement
             for failure in judgement.failures:
                 self._perception_failed(failure)
+            self._out_of_time = self._out_of_time or judgement.out_of_time
         confirmed, partly = [], []
         for person in remembered:
             if person.judgement.fits:
@@ -416,18 +432,26 @@ class FindPeople(smach.State):
 
     def _might_fit(self):
         """The people of the whole search who might fit (fitting, partly checked), the nearest first"""
-        robot_pose = self._robot.base.get_location()
         might = [person for person in self._memory.people
                  if person.judgement is not None and person.judgement.fits and self._partly_checked(person.judgement)]
-        return sorted(might, key=lambda p: (p.entity.pose.frame.p - robot_pose.frame.p).Norm())
+        return self._nearest_first(might, lambda person: person.entity)
+
+    def _nearest_first(self, items, entity_of):
+        """
+        The items sorted by how far their entity is from the robot on the floor (ed Entity.distance_to_2d, as the
+        object search sorts), the nearest first. On the floor: a person's centre is higher when standing than sitting.
+
+        Example: _nearest_first([(anna, []), (bob, [])], lambda p: p[0]) -> [(bob, []), (anna, [])] when bob is nearer
+
+        :param entity_of: function item -> its ed Entity
+        """
+        robot = self._robot.base.get_location().frame.p
+        return sorted(items, key=lambda item: entity_of(item).distance_to_2d(robot))
 
     def _found(self, people, person_label):
-        """Write the people found, those with the fewest unchecked attributes first, then (nearest) the nearest"""
-        robot_pose = self._robot.base.get_location()
+        """Write the people found (all confirmed, or all who might fit), the nearest first when asked (37v)"""
         if self._nearest:
-            people.sort(key=lambda p: (len(p[1]), (p[0].pose.frame.p - robot_pose.frame.p).Norm()))
-        else:
-            people.sort(key=lambda p: len(p[1]))
+            people = self._nearest_first(people, lambda person: person[0])
         result_people = [person for person, _ in people]
         if person_label and [x for x in result_people if self._check_person_property(x, "id", person_label)] \
                 and self._speak:
@@ -442,7 +466,8 @@ class FindPeople(smach.State):
     def _report(self, people):
         """Write the search report, when asked: the people found with what could not be checked, what failed"""
         if self._search_report_designator:
-            self._search_report_designator.write(PeopleSearchReport(list(people), list(self._perception_failures)))
+            self._search_report_designator.write(PeopleSearchReport(list(people), list(self._perception_failures),
+                                                                    self._out_of_time))  # fmt: skip
 
     def _check_person_property(self, person, prop_name, prop_value):
         return check_person_property(person, prop_name, prop_value, self._strict, self._reverse)

@@ -26,7 +26,9 @@ from hmi import HMIResult
 from hmi.common import parse_sentence, random_sentence
 from pykdl_ros import FrameStamped, VectorStamped
 from robot_skills import robot, vlm
+from robot_skills.base import DEFAULT_APPROACH_DISTANCE
 from robot_skills.classification_result import ClassificationResult
+from robot_skills.vlm_part import is_person
 
 
 def random_kdl_vector():
@@ -185,6 +187,7 @@ class Base(MockedRobotPart):
         self.turn_towards = AlteredMagicMock()
         self.force_drive = AlteredMagicMock()
         self.get_location = lambda: FrameStamped(random_kdl_frame(), rospy.Time(), "map")
+        self.approach_distance = DEFAULT_APPROACH_DISTANCE  # a mock has no skills.yaml: the default of every robot
         self.set_initial_pose = AlteredMagicMock()
         self.wait_for_motion_done = AlteredMagicMock()
         self.go = AlteredMagicMock()
@@ -296,7 +299,7 @@ class Vlm(MockedRobotPart):
         return {attribute: attribute + "={{value}}" for attribute in attributes}
 
     def _check(self, question, entity=None, subject=None, *args, **kwargs):
-        if entity is not None and not subject:  # as the real part: the caller names what it asks about
+        if entity is not None and not subject and not is_person(entity):  # as the real part: a person is named by it
             return vlm.CheckResult.unknown("wrong call: a question about {} needs its name".format(entity.uuid))
         person_question = re.match(r"^(\w+)=(.+)$", question)
         if entity is not None and person_question:

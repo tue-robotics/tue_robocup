@@ -9,7 +9,6 @@ from robot_smach_states.navigation import NavigateToSymbolic, NavigateToObserve
 from robot_smach_states.util.designators import Designator, VariableDesignator, check_type
 from robot_smach_states.world_model import SegmentObjects
 from robot_smach_states.designator_iterator import IterateDesignator
-from robot_smach_states.rise import RiseForInspect
 
 from robot_skills.classification_result import ClassificationResult
 
@@ -84,14 +83,11 @@ class InspectAreas(smach.StateMachine):
 
             smach.StateMachine.add('ITERATE_AREA',
                                    IterateDesignator(searchAreas, searchArea.writeable),
-                                   transitions={'next': 'RISE',
+                                   transitions={'next': 'SEGMENT',
                                                 'stop_iteration': 'done'}
                                    )
 
-            smach.StateMachine.add('RISE', RiseForInspect(robot, entityDes, searchArea),
-                                   transitions={'succeeded': 'SEGMENT',
-                                                'failed': 'SEGMENT'})
-
+            # SEGMENT poses the robot for the area and looks at it (look_at_segmentation_area)
             smach.StateMachine.add('SEGMENT',
                                    SegmentObjects(robot, objectIDsDes.writeable, entityDes, searchArea),
                                    transitions={'done': 'ITERATE_AREA'})

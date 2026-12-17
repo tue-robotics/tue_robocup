@@ -31,6 +31,20 @@ something wrong) or a limitation (the design cannot do it yet), and where it is 
 | 24 | The action server lowercases the whole recipe, also sentences to say or to ask | Bug (cosmetic) | Open |
 | 25 | Typed answers are parsed with the NER model by the hmi, though GPSR with the llm parser only uses the sentence | Limitation (hmi branch `feature/bert-gpsr`, not ours) | Open: when the hmi branch is decided |
 | 26 | conversation_engine's CI fails: `ner_model` is not installable from GitHub | Bug (dependency; since 2026-11-13, not ours alone) | Open: the NER package on bert_ner's master, or a `feature/llm` branch there |
+| 27 | Asking the VLM about every person makes a search slow | Limitation (latency) | Reduced in P4f 10b (parallel checks, one judgement per person); measure on HERO2 (4.5) |
+| 28 | In simulation the person's look differs from what the dummy people recognition reports | Limitation (sim) | Fixed in P4f area 7 (one source: the model's entry in objects_sdf.yaml) |
+| 29 | The optical-frame flip is written three times | Duplication | Parked by the user (no change of behaviour) |
+| 30 | The keypoint threshold of a person's picture is not checked on people partly hidden | To test on the robot | Robot session (4.5) |
+| 31 | get_rgb_depth_caminfo can return a frame from before the call | Bug (robot_skills) | Fixed in P4f area 11 (37za) |
+| 32 | On the real robot, every new face may stay in the world model | To test on the robot | Robot session (4.5) |
+| 33 | The serving drinks challenge cannot be built | Bug (challenge, before P4f) | Not planned (not part of GPSR) |
+| 34 | In simulation a model request's timeout counts wall-clock seconds, the step's deadline simulated seconds | Limitation (sim) | Logged; item D bounds the waits by the deadline |
+| 35 | In simulation the dinner table's apples are out of the arm's reach | Limitation (sim world) | Logged; the hand-over end to end on the robot (4.5) |
+| 36 | GitHub's CI of ed_sensor_integration `feature/llm` failed, the local CI passes | CI (unexplained) | Open: read the GitHub log (needs a login) |
+| 37 | Design review of P4: values still fixed in code, one dependency on a challenge | Design (later) | Logged (37ze); step limits with item D |
+| 38 | A recipe with `{"special": "it"}` crashes the set-up (`world` is not defined) | Bug (action_server, before P4) | Open: the planner writes `{"type": "reference"}`; remove or fix the old form with item S |
+| 39 | On the development laptop the face recognition node does not start in simulation ("CUDA is not available") | Limitation (dev machine) | Logged; a search by name cannot be judged there |
+| 40 | An object dropped after its pick-up is "handed over" or "placed" anyway: no step checks the hand before letting go | Missing check (action_server, before P4) | Open: preconditions checked by the server, item S |
 
 ## 1. A coke can is not recognised as a drink
 
@@ -426,7 +440,8 @@ after earlier runs.
 
 Then made one source in P4f area 7 (2026-12-06): `people.yaml` is gone; the person model's entry in `objects_sdf.yaml`
 says how the people pipeline sees them (`person: {...}`), and the dummy takes the model's pose from Gazebo, so the two
-cannot differ and a pushed model is followed.
+cannot differ and a pushed model is followed. The look is on the model's entry in `objects_sdf.yaml`, not in a file
+next to the model, because `person_standing` is osrf's model, not ours.
 
 ## 29. The optical-frame flip is written three times
 
@@ -451,7 +466,7 @@ The same photos decide the smallest picture of a person (review C4b, 2026-12-10)
 minimum number of keypoints or a larger minimum side is to set from these photos, not guessed.
 
 
-## 31. get_rgb_depth_caminfo can return a frame from before the call
+## 31. get_rgb_depth_caminfo can return a frame from before the call (fixed)
 
 Found in the P4 review (2026-12-06, finding A4). `robot.perception.get_rgb_depth_caminfo()` (robot_skills
 perception.py) waits up to its timeout for a synchronised colour image, depth image and depth camera info. When none
@@ -466,9 +481,20 @@ FindPeople and FindPerson (`find_people_in_room.py`, `find_person_in_room.py`), 
 find_my_mates, hand_me_that and restaurant, and an example. Not seen to go wrong yet; a slow camera or a busy laptop
 would show it as people detected in the previous view.
 
-The fix: a frame stamped after the call or nothing (a timeout gives None, None, None, which it already returns
-when it never had a frame), and a slop of the camera's frame period. Before the change: an impact list of the users above, and regression tests of what each
-does with a None frame.
+Seen in simulation (2026-12-12, P4f area 11): an image 11 s older than the request reached ED's people plugin, which
+had no transform for it any more (the detection now fails and says so); and the simulated detector, falling back to the
+latest transform, put a person's box where the image did not show them, so the VLM saw no person. Fixing it was then
+worth it (below).
+
+Fixed (area 11, the user: 2026-12-12). `get_rgb_depth_caminfo` now gives a colour image, depth image and depth camera
+info stamped after the call, at most one camera frame (0.1 s) apart, or `None, None, None` when none came in time; it
+shares one helper with `get_rgb_image_and_info` (perception.py `_messages_after_now`). The callers, checked one by one:
+FindPeople and FindPerson tested the tuple itself (never empty), now each message, so no frame is a perception failure
+("no camera image"); `ed.detect_people` and `hmi.show_image_from_msg` take a missing frame as "nobody" and "nothing
+to show" (before: a misleading "service failed" log, and an exception for hand_me_that's operator view);
+entity_from_operator_pose, restaurant and lightsaber already checked it; final and find_my_mates catch the exception
+of `detect_person_3d`. Tests: robot_skills test_perception (`TestRgbDepthCaminfo`), test_world_model_ed, test_api;
+robot_smach_states test_find_people_sources (no camera), each shown to fail on the old code.
 
 ## 32. On the real robot, every new face may stay in the world model
 
@@ -485,3 +511,91 @@ To check on the real robot (area 11): record a session where HERO detects severa
 GPSR find in a room with 3-4 people, repeated), and watch ED's person entities (`rosservice call /hero/ed/simple_query`
 or the GUI) and ED's memory (`top -p <ed pid>`). If they grow with every new face: keep auto-enrolment out of the
 people search (only faces learned by name get a name), or mark auto-enrolled people as unknown in ED.
+
+For comparison, unknown people in simulation (P4f area 11, 2026-12-12): 61 person detections left ED with 1 person
+entity and its memory at 533-537 MB, so the leak fix holds for people without a name.
+
+## 33. The serving drinks challenge cannot be built
+
+Found in area 11 (2026-12-12), while adding the `unreachable` outcome of FindPersonInRoom to its FIND_OPERATOR state.
+Its construction test (challenge_serving_drinks `test_construction.py`) fails on the code before P4f too:
+`states.Initialize` no longer exists in robot_smach_states, and `ServeOneDrink` gives `EdEntityDesignator` a
+`type_designator` it no longer takes. The challenge is not part of GPSR and is left as it is; the new outcome goes to
+SAY_NOT_FOUND, as a failed drive did before.
+
+## 34. In simulation a model request's timeout counts wall-clock seconds, the step's deadline simulated seconds
+
+Found in the area 11 review (2026-12-11, r1 F5). The step's `Deadline` uses ROS time, which in simulation is Gazebo's
+clock; a request to the model server gets `deadline.timeout()` as an HTTP timeout, which counts real seconds. When the
+simulation runs slower than real time, a request may wait longer in simulated time than the step has left; the
+server's stop then ends the step (`timeout`). On the robot both clocks are the same. Item D (every wait bounded by
+the deadline) keeps the stop as the last resort; not fixed on its own.
+
+## 35. In simulation the dinner table's apples are out of the arm's reach
+
+Seen in P4f area 11 round 3 (2026-12-13), three tries of "pick up an apple from the dinner table" (impuls, local
+VLM): the find found the apple, then the grasp planning failed ("grasp precompute goal failed"). The apples lie
+0.5-0.8 m from the table edge (apple-1 at 4.00, 1.20); the base stopped at the north edge (3.99, 1.99), 0.79 m from
+the apple, 0.90 m beside the base when the arm planned. The reach knocked coke-4 off the table (#17). Placed
+elsewhere, the robot was boxed in (robot-sim profile). Every report was honest ("I could not pick up the apple. I am
+not holding anything."). So the hand-over to a described person was not run end to end in simulation; its parts were
+(the find of the person and the drive to them, 37zc; the hand-over's own waits in 3d). On the robot: robot session
+(LLM_PLANNING_DISCUSSION.md 4.5). A simulation test that needs a held object takes one near a table edge.
+
+## 36. GitHub's CI of ed_sensor_integration `feature/llm` failed, the local CI passes
+
+GitHub's CI run of the `feature/llm` push of 2026-11-26 failed after 5 minutes
+(https://github.com/tue-robotics/ed_sensor_integration/actions/runs/45815309874); its log needs a GitHub login. The
+local CI of the same package (skill `tue-ci-local`, 2026-12-13, with today's P4f changes) passes: build and 23 tests.
+An earlier local failure was a full disk (TensorRT unpacks to 14 GB; the run needs 27 GB free). To do: read the
+GitHub log before the PR, and push the branch again to see whether GitHub's CI passes now.
+
+## 37. Design review of P4: values still fixed in code, one dependency on a challenge
+
+Found by the design review of P4 (LLM_PLANNING_DISCUSSION.md 37ze, 2026-12-13); not fixed in P4 because each needs its
+own design:
+
+- **Step time limits are fixed numbers** (action_server `step_limits.py`, find 300 s from one simulated room of three
+  places). A room with more places runs out of time though nothing is broken, which goes against 37z (limits catch
+  malfunctions). Better: the limits in the robot's bringup, and find's from its plan (places x time per place + the
+  time to ask). With item D (one step at a time).
+- **An object's picture age is tied to that limit** (`vlm.yaml` `picture.max_age.object: 300`). Better: a picture
+  counts when it was taken since the current look began, not by a fixed age.
+- **Tuning values in generic code**: the people memory's gate (0.6 m, growing 0.1 m/s, at most 0.8 m), the most the
+  colour and depth images may be apart (`get_rgb_depth_caminfo(max_skew=0.1)`, a camera property), the least time a
+  blocking call gets (`deadline.MIN_TIMEOUT`, 1 s). To the robot's parameters with item R.
+- **action_server depends on a challenge**: its open-door action imports `challenge_storing_groceries.open_door` (since
+  before P4; P4 only declared it in package.xml). The door opening belongs in robot_smach_states.
+- **ED's people plugin takes the image's frame and time for every person** (one transform per detection, 37za); the
+  same today, since people_recognition_3d stamps each person with the image's header.
+- **`Robot.get_joint_states` waits for a message without a timeout** (HERO's inspect pose reads the arm lift through
+  it): a robot without joint states would hang there.
+
+## 38. A recipe with `{"special": "it"}` crashes the set-up
+
+Seen in the simulation of the design review (2026-12-13): a hand-written recipe with `"target-location": {"special":
+"it"}` ended the task as `crashed` at once. action_server `actions/entity_description.py` `resolve_entity_description`
+reads `world.last_entity`, and `world` is defined nowhere (since before P4). The LLM planner never writes this form: it
+writes `{"type": "reference"}` for "it", which works (the same task then passed). `{"special": "operator"}` resolves to
+the waypoint `gpsr_starting_pose`, also an old form. To do with item S (the action registry): remove the `special`
+forms, or make "it" the previous step's entity as `reference` does; a test for each.
+
+## 39. On the development laptop the face recognition node does not start in simulation
+
+Seen 2026-12-13 in free mode (impuls): `face_recognition_node` raises `ValueError: CUDA is not available` in
+image_recognition `face_recognizer.py` and exits; the rest of the people pipeline runs. So in simulation on this laptop
+nobody gets a face label, and a search by name (FindPerson, "find anna") cannot be judged there. Not a P4 change: the
+search by description does not use faces. Check whether the node sees the GPU (torch's CUDA build in the venv) before a
+test of named people; on HERO2 the robot session covers it (#32).
+
+## 40. An object dropped after its pick-up is handed over or placed anyway
+
+Found in the final review of P4 (the user, 2026-12-17). The pick-up is checked: after its step the server checks the
+effect `(holding arm apple)` with the arm's sensors (`facts.check_holding`, `Arm.sensed_holding`), and a false one fails
+the step (`grasp_failed`) before the hand-over or place runs. Nothing checks the hand again after that. When the apple
+drops while HERO drives to the person, the hand-over still holds out an empty gripper and reports "I brought an apple
+to you": its effect `(hand-empty arm)` reads only the robot's records. `place` has the same gap. The fix is general, not
+in each action: a step declares preconditions as facts (`(holding arm apple)` for hand-over and place), and the server
+checks them with `check_fact` before it starts the step, as it checks effects after it. A false one fails the step
+honestly ("I no longer hold the apple"), corrects the records, and the planner replans. To build in item S, where every
+action's preconditions and effects are declared (the user, 2026-12-17).

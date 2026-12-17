@@ -30,6 +30,10 @@ from numpy import sign
 from robot_skills.robot_part import RobotPart
 from robot_skills.util import nav_analyzer, transformations
 
+#: Metres the robot stops from an entity it is sent to, when its skills.yaml sets no approach_distance (the radius of
+#: robot_smach_states' NavigateToObserve)
+DEFAULT_APPROACH_DISTANCE = 0.7
+
 
 def _abs_max(value, max_value):
     """
@@ -310,6 +314,11 @@ class Base(RobotPart):
         self.local_planner = LocalPlanner(robot_name, tf_buffer, self.analyzer)
 
         self.subscribe_hardware_status('base')
+
+        #: Metres the robot stops from an entity it is sent to (a person found, to ask or hand over to; an object), from
+        #: its shape or, without one, its position (skills.yaml, approach_distance; DEFAULT_APPROACH_DISTANCE when the
+        #: robot sets none)
+        self.approach_distance = float(self.load_param("skills/approach_distance", DEFAULT_APPROACH_DISTANCE))
 
     def wait_for_connections(self, timeout, log_failing_connections=True):
         """ Waits for the connections until they are connected

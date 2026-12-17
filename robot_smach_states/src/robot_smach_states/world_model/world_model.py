@@ -2,7 +2,6 @@
 import time
 
 # ROS
-import PyKDL as kdl
 from pykdl_ros import VectorStamped
 import rospy
 import smach
@@ -12,7 +11,7 @@ from ed.entity import Entity
 from robot_skills.classification_result import ClassificationResult
 from robot_smach_states.navigation import NavigateToObserve, NavigateToSymbolic
 from robot_smach_states.util import designators as ds
-from robot_smach_states.rise import RiseForInspect
+from robot_smach_states.util.geometry_helpers import segmentation_area_point
 
 
 def _color_info(string):
@@ -21,7 +20,10 @@ def _color_info(string):
 
 def look_at_segmentation_area(robot, entity, volume=None, height=1.0):
     """
-    Has a robot look at an entity, or at one of its volumes, and wait until the head is there.
+    Has a robot pose for inspecting an entity, or one of its volumes, look at it and wait until the head is there.
+
+    The robot's own inspect pose (robot.move_to_inspect_pose) raises its head for a high area, e.g. HERO's arm lift and
+    AMIGO's spindle; a robot without one only looks.
 
     Example: look_at_segmentation_area(robot, cabinet, "shelf3") looks at the middle of the bottom of shelf 3;
     look_at_segmentation_area(robot, cabinet, height=0.5) at the middle of the cabinet, above its origin
@@ -32,47 +34,10 @@ def look_at_segmentation_area(robot, entity, volume=None, height=1.0):
     :param height: without a volume, where between the bottom (0) and the top (1) of the entity's shape to look; an
         entity without a shape (a room, a waypoint) is looked at at its origin
     """
-
-    # Determine the height of the head target
-    # Start with a default
-
-    # Check if we have areas: use these
-    if volume in entity.volumes:
-        search_volume = entity.volumes[volume]
-        x_obj = 0.5 * (search_volume.min_corner.x() + search_volume.max_corner.x())
-        y_obj = 0.5 * (search_volume.min_corner.y() + search_volume.max_corner.y())
-        z_obj = search_volume.min_corner.z()
-        lookat_pos_map = entity.pose.frame * kdl.Vector(x_obj, y_obj, z_obj)
-        x = lookat_pos_map.x()
-        y = lookat_pos_map.y()
-        z = lookat_pos_map.z()
-    else:
-        # Look at the entity above its origin, at `height` of its shape (default the top, to inspect it)
-        pos = entity.pose.frame.p
-        x = pos.x()
-        y = pos.y()
-        z = pos.z() + (_shape_height(entity.shape, height) if getattr(entity.shape, "has_volume", False) else 0.0)
-
-    # Point the head at the right direction
-    robot.head.look_at_point(VectorStamped(kdl.Vector(x, y, z), entity.last_update_time, "map"), timeout=0)
-
-    # Make sure the spindle is at the appropriate height if we are AMIGO
-    if robot.robot_name == "amigo":
-        # Send spindle goal to bring head to a suitable location
-        # Correction for standard height: with a table heigt of 0.76 a spindle position
-        # of 0.35 is desired, hence offset = 0.76-0.35 = 0.41
-        # Minimum: 0.15 (to avoid crushing the arms), maximum 0.4
-        spindle_target = max(0.15, min(z - 0.41, robot.torso.upper_limit[0]))
-
-        robot.torso._send_goal([spindle_target], timeout=0)
-        robot.torso.wait_for_motion_done()
-
+    point = segmentation_area_point(entity, volume, height)
+    robot.move_to_inspect_pose(point)
+    robot.head.look_at_point(VectorStamped(point, entity.last_update_time, "map"), timeout=0)
     robot.head.wait_for_motion_done()
-
-
-def _shape_height(shape, height):
-    """The height at `height` between the bottom (0) and the top (1) of a shape, above the entity's origin"""
-    return shape.z_min + height * (shape.z_max - shape.z_min)
 
 
 class UpdateEntityPose(smach.State):
@@ -275,18 +240,15 @@ class Inspect(smach.StateMachine):
                                                                                  entityDes, room=room),
                                        transitions={'unreachable': 'failed',
                                                     'goal_not_defined': 'failed',
-                                                    'arrived': 'RISE'})
+                                                    'arrived': 'SEGMENT'})
             else:
                 smach.StateMachine.add('NAVIGATE_TO_INSPECT', NavigateToObserve(robot, entityDes,
                                                                                 radius=1.0, room=room),
                                        transitions={'unreachable': 'failed',
                                                     'goal_not_defined': 'failed',
-                                                    'arrived': 'RISE'})
+                                                    'arrived': 'SEGMENT'})
 
-            smach.StateMachine.add('RISE', RiseForInspect(robot, entityDes, searchArea),
-                                   transitions={'succeeded': 'SEGMENT',
-                                                'failed': 'SEGMENT'})
-
+            # SEGMENT poses the robot for the area and looks at it (look_at_segmentation_area)
             smach.StateMachine.add('SEGMENT',
                                    SegmentObjects(robot, objectIDsDes.writeable, entityDes, searchArea,
                                                   fit_supporting_entity=fit_supporting_entity,

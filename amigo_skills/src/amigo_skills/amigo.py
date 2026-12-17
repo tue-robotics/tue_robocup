@@ -65,6 +65,22 @@ class Amigo(robot.Robot):
 
         self.configure()
 
+    def move_to_inspect_pose(self, inspection_position):
+        """
+        Raises AMIGO's spindle so its head is at a good height to look at a point, and waits until it is there.
+
+        A table top of 0.76 m wants the spindle at 0.35 m; the spindle stays between 0.15 m (not to crush the arms)
+        and its upper limit. Example: a shelf at 0.9 m puts the spindle at 0.49 m (or its upper limit, when lower)
+
+        :param inspection_position: kdl.Vector in map: the point to look at
+        :return: True
+        """
+        spindle_target = max(0.15, min(inspection_position.z() - 0.41, self.torso.upper_limit[0]))
+        # noinspection PyProtectedMember
+        self.torso._send_goal([spindle_target], timeout=0)
+        self.torso.wait_for_motion_done()
+        return True
+
     def move_to_pregrasp_pose(self, arm, grasp_target):
         """
         This poses the robot for an inspect.

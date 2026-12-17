@@ -122,7 +122,8 @@ class ServeOneDrink(smach.StateMachine):
                                                            discard_other_labels=True,
                                                            found_entity_designator=operator_designator.writeable),
                                    transitions={"found": "GOTO_OPERATOR",
-                                                "not_found": "SAY_NOT_FOUND"})
+                                                "not_found": "SAY_NOT_FOUND",
+                                                "unreachable": "SAY_NOT_FOUND"})  # as before FindPersonInRoom told
 
             # Move to this person
             smach.StateMachine.add("GOTO_OPERATOR",

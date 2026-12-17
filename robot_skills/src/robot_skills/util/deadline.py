@@ -22,6 +22,10 @@ def robot_time():
     return time.monotonic()
 
 
+#: Seconds a blocking call gets at least (Deadline.timeout)
+MIN_TIMEOUT = 1.0
+
+
 class Deadline(object):
     """
     A moment (robot_time, seconds) by which something must end; Deadline.never() has no limit.
@@ -54,12 +58,13 @@ class Deadline(object):
         """Whether the deadline has come"""
         return self.left() <= 0
 
-    def timeout(self, at_least=0.0):
+    def timeout(self):
         """
-        The time left as the timeout of a blocking call (a model request): None for never, at least `at_least` seconds
-        (a request needs some time; the step's stop grace period covers a little more).
+        The time left as the timeout of a blocking call (a model request): None for never; at least MIN_TIMEOUT, also
+        when the deadline has passed (a request needs some time, and 0 is no timeout to a client; the step's stop grace
+        period covers the little more).
         """
-        return None if self.at == float("inf") else max(self.left(), at_least)
+        return None if self.at == float("inf") else max(self.left(), MIN_TIMEOUT)
 
     def earlier(self, seconds):
         """The deadline `seconds` before this one, e.g. to keep time for what comes after"""

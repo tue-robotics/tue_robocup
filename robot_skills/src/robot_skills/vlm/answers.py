@@ -28,16 +28,6 @@ class VlmAnswerError(ValueError):
     """A model's answer that is no JSON object, or not of the shape that was asked for"""
 
 
-def normalise(value):
-    """
-    A value as the lists write them: lower case, words joined by underscores.
-
-    >>> normalise(" T-shirt "), normalise("Raising Left Arm")
-    ('t_shirt', 'raising_left_arm')
-    """
-    return re.sub(r"[\s\-]+", "_", str(value).strip().lower())
-
-
 def read_json_object(text):
     """
     The JSON object a model answered; a model may wrap it in a Markdown code block.

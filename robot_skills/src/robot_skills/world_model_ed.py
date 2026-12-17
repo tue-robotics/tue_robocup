@@ -618,9 +618,13 @@ class ED(RobotPart):
         :type depth: sensor_msgs/Image
         :param cam_info: CamInfo for the camera that recorded the depth image.
         :type cam_info: sensor_msgs/CamInfo
-        :return: bool success and a list strings with the IDs of the detected persons
+        :return: bool success and a list strings with the IDs of the detected persons; (False, []) without a frame
+            (get_rgb_depth_caminfo gives None, None, None when none came in time)
         :rtype: (bool, [str])
         """
+        if rgb is None or depth is None or cam_info is None:
+            rospy.logwarn("detect_people: no camera frame to detect people in")
+            return False, []
         try:
             result = self._ed_detect_people_srv(rgb, depth, cam_info)
             return result.success, result.detected_person_ids

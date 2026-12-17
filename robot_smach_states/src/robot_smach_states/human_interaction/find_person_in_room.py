@@ -15,8 +15,10 @@ from pykdl_ros import VectorStamped
 # TU/e Robotics
 from ..navigation.navigate_to_waypoint import NavigateToWaypoint
 from ..navigation.navigate_to_symbolic import NavigateToRoom
+from robot_skills.util.deadline import Deadline
+
 from ..util.designators import check_type, EntityByIdDesignator, is_writeable
-from .find_people_in_room import FindFirstPerson
+from .find_people_in_room import FindFirstPerson, PeopleSearchReport
 
 
 class FindPerson(smach.State):
@@ -26,19 +28,25 @@ class FindPerson(smach.State):
 
     def __init__(self, robot, person_label='operator', search_timeout=60, look_distance=3.0, probability_threshold=1.5,
                  discard_other_labels=True, found_entity_designator=None, room=None, speak_when_found=True,
-                 look_range=(np.pi/2, -np.pi/2), look_steps=8):
+                 look_range=(np.pi/2, -np.pi/2), look_steps=8, search_report_designator=None,
+                 deadline_designator=None):
         """
         Initialization method
 
         :param robot: robot api object
         :param person_label: (str) person label or a designator resolving to a str
-        :param search_timeout: (float) maximum time the robot is allowed to search
+        :param search_timeout: (float) seconds the robot waits for the person to appear (it looks around until then)
         :param look_distance: (float) robot only considers laser entities within this radius
         :param discard_other_labels: (bool) whether or not to discard recognitions based on the label
         :param room: has to be the id of a room type in the knowledge (f.e. bedroom)
         :param speak_when_found: bool indicating whether or not the robot should speak upon finding a person
         :param look_range: from what to what head angle should the robot search (defaults to -90 to +90 deg)
         :param look_steps: How many steps does it take in that range (default = 8)
+        :param search_report_designator: (default: None) writeable designator of a PeopleSearchReport (see FindPeople),
+            written at the end: the person found, or nobody, out_of_time when the deadline ended the wait
+        :param deadline_designator: (default: None) designator of the robot_skills.util.deadline.Deadline by which the
+            search must end, read when it starts (see FindPeople): when it comes before search_timeout, the search is
+            out of time (37z); None: only search_timeout
         """
         smach.State.__init__(self, outcomes=['found', 'failed'])
 
@@ -64,6 +72,15 @@ class FindPerson(smach.State):
         self._look_angles = np.linspace(look_range[0], look_range[1], look_steps)
 
         self.speak_when_found = speak_when_found
+        if search_report_designator:
+            is_writeable(search_report_designator)
+        self._search_report_designator = search_report_designator
+        self._deadline_designator = deadline_designator
+
+    def _report(self, people, out_of_time=False):
+        """Write the search report, when asked: the people found ([(entity, [])]: no attributes), out of time"""
+        if self._search_report_designator:
+            self._search_report_designator.write(PeopleSearchReport(people, [], out_of_time))
 
     def execute(self, userdata=None):
         person_label = self._person_label.resolve() if hasattr(self._person_label, 'resolve') else self._person_label
@@ -72,7 +89,8 @@ class FindPerson(smach.State):
         self._robot.head.look_at_standing_person()
         self._robot.speech.speak("{}, please look at me while I am looking for you".format(person_label),
                                  block=False)
-        start_time = rospy.Time.now()
+        callers = self._deadline_designator.resolve() if self._deadline_designator else None
+        deadline = Deadline.in_seconds(self._search_timeout).or_sooner(callers)
 
         look_distance = 2.0  # magic number 4
         head_goals = [VectorStamped.from_xyz(x=look_distance * math.cos(angle), y=look_distance * math.sin(angle),
@@ -82,8 +100,9 @@ class FindPerson(smach.State):
         i = 0
 
         rate = rospy.Rate(2)
-        while (rospy.Time.now() - start_time).to_sec() < self._search_timeout and not rospy.is_shutdown():
+        while not deadline.passed() and not rospy.is_shutdown():
             if self.preempt_requested():
+                self._report([])
                 return 'failed'
 
             self._robot.head.look_at_point(head_goals[i])
@@ -93,7 +112,7 @@ class FindPerson(smach.State):
             self._robot.head.wait_for_motion_done()
 
             self._image_data = self._robot.perception.get_rgb_depth_caminfo()
-            if self._image_data:
+            if all(message is not None for message in self._image_data):  # (None, None, None) when none came
                 success, found_people_ids = self._robot.ed.detect_people(*self._image_data)
             else:
                 rospy.logwarn("Could not get_rgb_depth_caminfo")
@@ -141,12 +160,14 @@ class FindPerson(smach.State):
 
                 if self._found_entity_designator:
                     self._found_entity_designator.write(found_person)
-
+                self._report([(found_person, [])])
                 return 'found'
             else:
                 rospy.logwarn("Could not find {}".format(person_label))
                 rate.sleep()
 
+        # the wait ended: out of time when the caller's deadline ended it (37z), else nobody came in the wait
+        self._report([], out_of_time=callers is not None and callers.passed())
         self._robot.head.close()
         rospy.sleep(2.0)
         return 'failed'
@@ -184,13 +205,16 @@ class _DecideNavigateState(smach.State):
 
 
 class FindPersonInRoom(smach.StateMachine):
-    """ Uses NavigateToWaypoint or NavigateToRoom and subsequently tries to find a person
-    in that room.
+    """
+    Uses NavigateToWaypoint or NavigateToRoom and subsequently tries to find a person in that room.
+
+    Outcomes: found; not_found: it looked and found nobody who fits; unreachable: it could not get to the room (the
+    drive failed, or the room or its waypoint is not known), so it did not look (honest results, 37t).
     """
 
     def __init__(self, robot, area, name, discard_other_labels=True, found_entity_designator=None,
                  look_range=(-np.pi/2, np.pi/2), look_steps=8, attributes=None, search_report_designator=None,
-                 deadline_designator=None):
+                 deadline_designator=None, search_timeout=60):
         """
         Constructor
 
@@ -202,12 +226,14 @@ class FindPersonInRoom(smach.StateMachine):
         :param found_entity_designator: (Designator) A designator that will resolve to the found object
         :param attributes: (dict) attributes of the person to look for instead of a name, e.g. {'gesture': 'waving'}:
             the robot then takes the nearest person in the room who fits them (see FindFirstPerson)
-        :param search_report_designator: (Designator) with attributes: written with the search's PeopleSearchReport
-            (see FindPeople): the people found with what could not be checked of them, what failed in the perception
-        :param deadline_designator: (Designator) with attributes: the robot_skills.util.deadline.Deadline by which the
-            search must end (see FindPeople)
+        :param search_report_designator: (Designator) written with the search's PeopleSearchReport (see FindPeople):
+            the people found with what could not be checked of them, what failed in the perception, out of time
+        :param deadline_designator: (Designator) the robot_skills.util.deadline.Deadline by which the search must end
+            (see FindPeople, FindPerson)
+        :param search_timeout: (float) with attributes: seconds the search may take at most (see FindPeople); inf to
+            leave it to the deadline (37z). By name, the robot waits FindPerson's own time for the person to appear
         """
-        smach.StateMachine.__init__(self, outcomes=["found", "not_found"])
+        smach.StateMachine.__init__(self, outcomes=["found", "not_found", "unreachable"])
 
         waypoint_designator = EntityByIdDesignator(robot=robot, uuid=area + "_waypoint")
         room_designator = EntityByIdDesignator(robot=robot, uuid=area)
@@ -218,20 +244,20 @@ class FindPersonInRoom(smach.StateMachine):
                                                         room_designator=room_designator),
                                    transitions={"waypoint": "NAVIGATE_TO_WAYPOINT",
                                                 "room": "NAVIGATE_TO_ROOM",
-                                                "none": "not_found"})
+                                                "none": "unreachable"})
 
             smach.StateMachine.add("NAVIGATE_TO_WAYPOINT",
                                    NavigateToWaypoint(robot=robot,
                                                       waypoint_designator=waypoint_designator, radius=0.15),
                                    transitions={"arrived": "FIND_PERSON",
-                                                "unreachable": "not_found",
-                                                "goal_not_defined": "not_found"})
+                                                "unreachable": "unreachable",
+                                                "goal_not_defined": "unreachable"})
 
             smach.StateMachine.add("NAVIGATE_TO_ROOM", NavigateToRoom(robot=robot,
                                                                       entity_designator_room=room_designator),
                                    transitions={"arrived": "FIND_PERSON",
-                                                "unreachable": "not_found",
-                                                "goal_not_defined": "not_found"})
+                                                "unreachable": "unreachable",
+                                                "goal_not_defined": "unreachable"})
 
             if attributes:
                 # "The waving person": the nearest person in the room who fits the attributes
@@ -239,14 +265,17 @@ class FindPersonInRoom(smach.StateMachine):
                                               query_entity_designator=room_designator, nearest=True,
                                               attributes=attributes, look_range=look_range, look_steps=look_steps,
                                               search_report_designator=search_report_designator,
-                                              deadline_designator=deadline_designator)
+                                              deadline_designator=deadline_designator,
+                                              search_timeout=search_timeout)
             else:
                 # Wait for the operator to appear and detect what he's pointing at
                 find_person = FindPerson(robot=robot, person_label=name,
                                          discard_other_labels=discard_other_labels,
                                          found_entity_designator=found_entity_designator,
                                          look_range=look_range,
-                                         look_steps=look_steps)
+                                         look_steps=look_steps,
+                                         search_report_designator=search_report_designator,
+                                         deadline_designator=deadline_designator)
             smach.StateMachine.add("FIND_PERSON", find_person,
                                    transitions={"found": "found",
                                                 "failed": "not_found"})

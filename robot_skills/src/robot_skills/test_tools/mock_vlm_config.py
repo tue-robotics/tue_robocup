@@ -36,6 +36,9 @@ def mock_vlm_config(**changes):
         min_subject_side=16,
         min_long_side=448,
         jpeg_quality=90,
-        max_picture_age=5.0,
+        min_visible_part=0.5,
+        tf_timeout=0.5,
+        subjects={"person": "the person", "object": "the object"},
+        max_picture_age={"person": 5.0, "object": 300.0},
     )
     return config._replace(**changes)

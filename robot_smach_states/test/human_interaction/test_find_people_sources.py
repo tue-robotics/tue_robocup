@@ -19,6 +19,7 @@ from ed.entity import Entity
 from ed.volume import BoxVolume
 from pykdl_ros import FrameStamped
 
+from robot_skills import vlm
 from robot_skills.mockbot import Mockbot
 from robot_skills.util import deadline as deadline_module
 from robot_skills.util.deadline import Deadline
@@ -28,7 +29,7 @@ from robot_smach_states.human_interaction.find_people_in_room import (
     PeopleSearchReport,
     judge_people,
 )
-from robot_smach_states.human_interaction.find_person_in_room import FindPersonInRoom
+from robot_smach_states.human_interaction.find_person_in_room import FindPerson, FindPersonInRoom
 from robot_smach_states.util.attribute_sources import AttributeSource
 from robot_smach_states.util.designators import VariableDesignator
 
@@ -98,8 +99,8 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.robot.ed.detect_people = mock.Mock(side_effect=[(True, ["carl"]), (True, ["anna"]), (True, ["carl"])])
         self.robot.vlm.descriptions = {"carl": {}, "anna": {}}  # nobody's garment could be told
         outcome, found, _ = self.find({"garment": "jacket"})
-        self.assertEqual(("found", ["carl"]), (outcome, found))
-        looked_at = self.robot.head.look_at_point.call_args[0][0]
+        self.assertEqual(("found", ["carl", "anna"]), (outcome, found))  # everyone who might fit, nearest first (37v)
+        looked_at = self.robot.head.look_at_point.call_args[0][0]  # the look again: at the nearest, carl
         self.assertEqual((1.5, 1.0, "map"), (looked_at.vector.x(), looked_at.vector.y(), looked_at.header.frame_id))
 
     def test_nobody_fits_when_everyone_was_told_is_not_found(self):
@@ -121,8 +122,18 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.assertEqual(("found", ["bob", "carl", "anna"]), (outcome, found))
         self.assertEqual([], self.report.perception_failures)
 
+    def test_requests_cut_by_the_searchs_deadline_are_no_perception_failure(self):
+        # the final check of P4 (r1 F3, 37z): a request that ran out of the search's time leaves the person unchecked;
+        # who might fit is given to the caller to ask, and nothing reports the perception as failed
+        self.robot.vlm.check.side_effect = lambda *args, **kwargs: vlm.CheckResult(
+            vlm.UNKNOWN, failure="read timed out", out_of_time=True
+        )
+        outcome, found, _ = self.find({"garment": "jacket"})
+        self.assertEqual(("found", ["bob", "carl", "anna"]), (outcome, found))
+        self.assertEqual(([], True), (self.report.perception_failures, self.report.out_of_time))  # cut: not complete
+
     def test_no_camera_image_is_a_perception_failure(self):
-        self.robot.perception.get_rgb_depth_caminfo.return_value = None
+        self.robot.perception.get_rgb_depth_caminfo.return_value = (None, None, None)  # as it gives no frame
         outcome, found, _ = self.find({"garment": "jacket"})
         self.assertEqual(("failed", []), (outcome, found))
         self.assertEqual(PeopleSearchReport([], ["no camera image"]), self.report)
@@ -139,18 +150,43 @@ class TestFindPeopleWithTheVlm(PeopleInView):
         self.assertEqual({"bob": ["clothing_color"], "carl": ["clothing_color"]}, unchecked)
         self.assertEqual(["the people pipeline could not measure shirt_colors"], self.report.perception_failures)
 
-    def test_the_search_ends_at_its_deadline_as_not_found_with_its_report(self):
-        # 37y: before the step's time is up; the look in progress asks the model with only the time left
+    def test_the_search_ends_at_its_deadline_and_reports_who_might_fit(self):
+        # 37y, 37z: before the step's time is up; the look in progress asks the model with only the time left; the
+        # report has everyone who might fit from the memory (the caller asks them) and says the time ran out
         now = {"t": 0.0}
         self.robot.head.wait_for_motion_done.side_effect = lambda *a, **k: now.update(t=now["t"] + 4.0)
         self.robot.vlm.descriptions = {"bob": {"garment": "sweater"}, "anna": {}, "carl": {}}  # anna, carl might fit
         deadline = VariableDesignator(Deadline(6.0), resolve_type=Deadline)
         with mock.patch.object(deadline_module, "robot_time", lambda: now["t"]):
             outcome, found, _ = self.find({"garment": "jacket"}, deadline_designator=deadline)
-        self.assertEqual(("failed", []), (outcome, found))
+        self.assertEqual(("found", ["carl", "anna"]), (outcome, found))  # bob (nearer) is in a sweater
         self.assertEqual(2, self.robot.head.look_at_point.call_count)  # 2 looks of 4 s, no look again after 6 s
-        self.assertEqual(PeopleSearchReport([], []), self.report)
+        # both looks were made, only the look again was skipped: the search looked everywhere
+        self.assertEqual(([], False), (self.report.perception_failures, self.report.out_of_time))
         self.assertEqual(2.0, self.robot.vlm.check.call_args[1]["timeout"])  # judged at 4 s: 2 s left
+
+    def test_a_search_cut_short_by_its_deadline_says_so_and_reports_who_might_fit(self):
+        now = {"t": 0.0}
+        self.robot.head.wait_for_motion_done.side_effect = lambda *a, **k: now.update(t=now["t"] + 4.0)
+        self.robot.vlm.descriptions = {"bob": {"garment": "sweater"}, "anna": {}, "carl": {}}
+        deadline = VariableDesignator(Deadline(3.0), resolve_type=Deadline)  # passed during the first of 2 looks
+        with mock.patch.object(deadline_module, "robot_time", lambda: now["t"]):
+            outcome, found, _ = self.find({"garment": "jacket"}, deadline_designator=deadline)
+        self.assertEqual(("found", ["carl", "anna"], True), (outcome, found, self.report.out_of_time))
+        self.assertEqual(1, self.robot.head.look_at_point.call_count)
+
+    def test_a_search_that_never_got_to_look_says_so(self):
+        # 37z: the deadline had passed when the search started (a long drive): no look, out of time, nobody
+        deadline = VariableDesignator(Deadline(0.0), resolve_type=Deadline)
+        with mock.patch.object(deadline_module, "robot_time", lambda: 10.0):
+            outcome, found, _ = self.find({"garment": "jacket"}, deadline_designator=deadline)
+        self.assertEqual(("failed", [], True), (outcome, found, self.report.out_of_time))
+        self.robot.head.look_at_point.assert_not_called()
+
+    def test_a_search_that_looked_everywhere_is_not_out_of_time(self):
+        self.robot.vlm.descriptions = {name: {"garment": "sweater"} for name in self.people}
+        self.assertEqual("failed", self.find({"garment": "jacket"})[0])
+        self.assertFalse(self.report.out_of_time)
 
     def test_a_stopped_search_reports(self):
         found = VariableDesignator(resolve_type=[Entity])
@@ -220,6 +256,62 @@ class TestPassingTheUncheckedAttributesOn(unittest.TestCase):
         (search,) = searches(machine)
         self.assertIs(report.writeable, search._search_report_designator)
         self.assertEqual({"gesture": "waving"}, search._attributes)
+
+
+class TestFindPersonByName(PeopleInView):
+    """FindPerson waits its own time for the named person and ends at the caller's deadline too, with the same report
+    as FindPeople (design review: it kept only its own 60 s and wrote no report)"""
+
+    def search(self, deadline=None, search_timeout=8.0):
+        now = {"t": 0.0}
+        self.robot.head.wait_for_motion_done.side_effect = lambda *a, **k: now.update(t=now["t"] + 4.0)
+        report = VariableDesignator(PeopleSearchReport([], []), resolve_type=PeopleSearchReport)
+        found = VariableDesignator(resolve_type=Entity)
+        state = FindPerson(
+            self.robot,
+            "dave",
+            search_timeout=search_timeout,
+            found_entity_designator=found.writeable,
+            search_report_designator=report.writeable,
+            deadline_designator=VariableDesignator(deadline, resolve_type=Deadline) if deadline else None,
+        )
+        with mock.patch.object(deadline_module, "robot_time", lambda: now["t"]), mock.patch("rospy.sleep"), mock.patch(
+            "rospy.Rate"
+        ):
+            outcome = state.execute()
+        return outcome, report.resolve(), self.robot.head.look_at_point.call_count
+
+    def test_nobody_in_its_own_wait_is_not_out_of_time(self):
+        self.assertEqual(("failed", PeopleSearchReport([], [], False), 2), self.search())
+
+    def test_the_callers_deadline_ends_it_out_of_time(self):
+        self.assertEqual(("failed", PeopleSearchReport([], [], True), 1), self.search(deadline=Deadline(3.0)))
+
+    def test_the_person_found_is_reported(self):
+        self.people["dave"] = person_at("dave", 2.0)
+        self.robot.ed.detect_people = mock.Mock(return_value=(True, ["dave"]))
+        outcome, report, _ = self.search(deadline=Deadline(60.0))
+        self.assertEqual(
+            ("found", [("dave", [])], False), (outcome, [(p.uuid, u) for p, u in report.people], report.out_of_time)
+        )
+
+
+class TestFindPersonInRoomOutcomes(unittest.TestCase):
+    def test_a_room_it_could_not_get_to_is_unreachable_not_not_found(self):
+        # area 11 simulation: a failed drive was told as "I couldn't find someone" without looking (37t)
+        for attributes in ({"gesture": "waving"}, None):  # by description and by name
+            found = VariableDesignator(resolve_type=Entity)
+            machine = FindPersonInRoom(Mockbot(), "kitchen", "someone", found_entity_designator=found.writeable,
+                                       attributes=attributes)  # fmt: skip
+            transitions = machine._transitions
+            self.assertIn("unreachable", machine.get_registered_outcomes())
+            self.assertEqual(
+                {"unreachable": "unreachable", "goal_not_defined": "unreachable"},
+                {k: v for k, v in transitions["NAVIGATE_TO_ROOM"].items() if k != "arrived"},
+            )
+            self.assertEqual("unreachable", transitions["NAVIGATE_TO_WAYPOINT"]["unreachable"])
+            self.assertEqual("unreachable", transitions["DECIDE_NAVIGATE_STATE"]["none"])
+            self.assertEqual("not_found", transitions["FIND_PERSON"]["failed"])  # it looked and found nobody
 
 
 class TestFindPeopleWithoutAttributes(PeopleInView):

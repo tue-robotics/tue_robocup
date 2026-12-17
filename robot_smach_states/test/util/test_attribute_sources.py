@@ -16,6 +16,7 @@ from robot_smach_states.util.attribute_sources import (
     UNCHECKED,
     AttributeSource,
     Judgement,
+    OutOfTime,
     PerceptionFailed,
     PeopleRecognitionSource,
     VlmSource,
@@ -91,16 +92,17 @@ class TestVlmSource(unittest.TestCase):
 
     def asked(self):
         """The questions robot.vlm.check was asked, with how: [(question, entity uuid, subject, recent_picture)]"""
-        return sorted((c[0][0], c[0][1].uuid, c[0][2], c[1].get("recent_picture"))
-                      for c in self.robot.vlm.check.call_args_list)  # fmt: skip
+        return sorted((c[0][0], c[0][1].uuid, c[1].get("subject", c[0][2] if len(c[0]) > 2 else None),
+                       c[1].get("recent_picture")) for c in self.robot.vlm.check.call_args_list)  # fmt: skip
 
     def test_one_question_per_attribute_about_the_person_as_seen(self):
         # 37w: yes-or-no questions with the value as the robot says it, about ED's picture of the person
         self.robot.vlm.descriptions["p"] = {"garment": "jacket", "gesture": "waving"}
         verdicts = self.source.judge(person("p"), {"garment": "jacket", "gesture": "raising_left_arm"})
         self.assertEqual({"garment": FITS, "gesture": DOES_NOT_FIT}, verdicts)
-        self.assertEqual([("garment=jacket", "p", "the person", True),
-                          ("gesture=raising their left arm", "p", "the person", True)], self.asked())
+        # no subject: robot.vlm names a person as it names them in describe (vlm.yaml subjects)
+        self.assertEqual([("garment=jacket", "p", None, True),
+                          ("gesture=raising their left arm", "p", None, True)], self.asked())
 
     def test_an_answer_of_unknown_leaves_the_attribute_unchecked(self):
         self.robot.vlm.descriptions["p"] = {}  # the model answered, and could not tell
@@ -125,6 +127,21 @@ class TestVlmSource(unittest.TestCase):
             self.source.judge(person("p"), {"garment": "jacket", "gesture": "waving"})
         self.assertEqual("the VLM: timed out", str(failure.exception))
         self.assertEqual({"garment": UNCHECKED, "gesture": FITS}, failure.exception.verdicts)
+
+    def test_a_request_out_of_the_searchs_time_is_unchecked_not_a_perception_failure(self):
+        # the final check of P4 (r1 F3, 37z): the search's deadline cut the request; the search tells it ran out of time
+        real_check = self.robot.vlm.check.side_effect
+
+        def check(question, *args, **kwargs):
+            if question.startswith("garment"):
+                return vlm.CheckResult(vlm.UNKNOWN, failure="read timed out", out_of_time=True)
+            return real_check(question, *args, **kwargs)
+
+        self.robot.vlm.check.side_effect = check
+        self.robot.vlm.descriptions["p"] = {"gesture": "waving"}
+        with self.assertRaises(OutOfTime) as cut:  # not PerceptionFailed: nothing failed, the time ran out
+            self.source.judge(person("p"), {"garment": "jacket", "gesture": "waving"}, timeout=1.0)
+        self.assertEqual({"garment": UNCHECKED, "gesture": FITS}, cut.exception.verdicts)
 
     def test_another_value_does_not_fit(self):
         self.robot.vlm.descriptions["p"] = {"garment": "t_shirt", "gesture": "waving"}
@@ -179,6 +196,16 @@ class TestJudgeAttributes(unittest.TestCase):
         sources = {"garment": Failing({}), "pose": FixedSource({"pose": FITS})}
         judgement = judge_attributes(person("p"), {"garment": "jacket", "pose": "sitting"}, sources)
         self.assertEqual(Judgement(True, ["garment"], ("the VLM: no model server",)), judgement)
+
+    def test_a_source_out_of_time_leaves_its_attributes_unchecked_and_says_so(self):
+        # design review: the search must know its deadline cut a request (37z), not see a complete judgement
+        class Cut(FixedSource):
+            def judge(self, entity, wanted, timeout=None):
+                raise OutOfTime({"garment": UNCHECKED})
+
+        sources = {"garment": Cut({}), "pose": FixedSource({"pose": FITS})}
+        judgement = judge_attributes(person("p"), {"garment": "jacket", "pose": "sitting"}, sources, timeout=1.0)
+        self.assertEqual(Judgement(True, ["garment"], (), True), judgement)
 
     def test_a_partly_failed_source_keeps_the_verdicts_it_could_give(self):
         pipeline = PeopleRecognitionSource()

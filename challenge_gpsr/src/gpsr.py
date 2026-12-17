@@ -16,7 +16,7 @@ from robot_smach_states.util.designators import EntityByIdDesignator
 
 import hmi
 from action_server import Client as ActionClient
-from conversation_engine import ConversationEngine
+from conversation_engine import DEFAULT_PARSER, ConversationEngine
 
 #: A question to the user (missing information, the planner's question) that is not answered this many times ends the
 #: command (known issue #23): the user may have walked away
@@ -24,7 +24,7 @@ MAX_UNANSWERED = 3
 
 
 class ConversationEngineWithHmi(ConversationEngine):
-    def __init__(self, robot, grammar, command_target, knowledge, parser="ner", llm_fallback_to_ner=True):
+    def __init__(self, robot, grammar, command_target, knowledge, parser=DEFAULT_PARSER, llm_fallback_to_ner=True):
         client = ActionClient(robot.robot_name)
         super(ConversationEngineWithHmi, self).__init__(client, grammar, command_target, give_examples=False,
                                                         parser=parser, llm_fallback_to_ner=llm_fallback_to_ner)
@@ -250,8 +250,9 @@ def main():
     no_of_tasks = rospy.get_param('~number_of_tasks', 999)
     test        = rospy.get_param('~test_mode', False)
     time_limit  = rospy.get_param('~time_limit', 999)
-    # What turns a command into a task: 'ner' (the NER model) or 'llm' (a language model, see action_server.llm)
-    parser      = rospy.get_param('~parser', 'ner')
+    # What turns a command into a task: 'ner' (the NER model) or 'llm' (a language model, see action_server.llm);
+    # default 'llm', with the NER model as its fallback (the robot's bringup may choose: conversation_engine.yaml)
+    parser      = rospy.get_param('~parser', DEFAULT_PARSER)
     # With 'llm': parse a command with the NER model when the language model cannot be used
     llm_fallback_to_ner = rospy.get_param('~llm_fallback_to_ner', True)
 

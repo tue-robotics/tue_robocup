@@ -1,6 +1,6 @@
 # Finding a person fast: research for P4f area 10
 
-Research of 2026-12-11 for P4f area 10 (P4F_REVIEW_FINDINGS.md): #27 asking the VLM about every person is slow, Q2 the
+Research of 2026-12-11 for P4f area 10 (decisions 37w-37y in LLM_PLANNING_DISCUSSION.md): #27 asking the VLM about every person is slow, Q2 the
 nearest person who might fit over the whole sweep, B4.3 the search time against the find step's limit. Three research
 agents read primary sources (team description papers and code, papers, library source) and our workspace; every claim
 cites its source. Times for HERO are estimates unless they say measured: our measurements are from the development

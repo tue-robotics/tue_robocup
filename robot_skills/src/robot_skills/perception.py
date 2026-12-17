@@ -63,7 +63,6 @@ class Perception(RobotPart):
         self._clear_srv = self.create_service_client(
             '/' + robot_name + '/people_recognition/face_recognition/clear', Empty)
 
-        self._image_data = (None, None, None)
 
         self._face_properties_srv = self.create_service_client(
             '/' + robot_name + '/people_recognition/face_recognition/get_face_properties', GetFaceProperties)
@@ -385,39 +384,26 @@ class Perception(RobotPart):
         rospy.loginfo('face_properties:%s', face_log)
         return face_properties
 
-    def get_rgb_depth_caminfo(self, timeout=5):
+    def get_rgb_depth_caminfo(self, timeout=5.0, max_skew=0.1):
         """
-        Get an rgb image and depth image, along with camera info for the depth camera.
-        The returned tuple can serve as input for world_model_ed.ED.detect_people.
+        A colour image, the registered depth image and the depth camera's info, all taken after this call: what the
+        camera sees now, never a frame from before it (the head may have moved since; KNOWN_ISSUES #31). The returned
+        tuple can serve as input for world_model_ed.ED.detect_people.
 
-        :param timeout: How long to wait until the images are all collected.
-        :return: tuple(rgb, depth, depth_info) or a None if no images could be gathered.
+        Example: rgb, depth, depth_info = robot.perception.get_rgb_depth_caminfo()
+
+        :param timeout: seconds to wait for the images
+        :param max_skew: seconds the colour and depth images may be apart (one frame of the camera)
+        :return: (rgb, depth, depth_info), or (None, None, None) when no such set came in time
         """
-        event = Event()
-
-        def callback(rgb, depth, depth_info):
-            rospy.loginfo('Received rgb, depth, cam_info')
-            self._image_data = (rgb, depth, depth_info)
-            event.set()
-
-        # camera topics
-        depth_info_sub = message_filters.Subscriber('{}/depth_registered/camera_info'.format(self._camera_base_ns),
-                                                    CameraInfo)
-        depth_sub = message_filters.Subscriber('{}/depth_registered/image'.format(self._camera_base_ns), Image)
-        rgb_sub = message_filters.Subscriber('{}/rgb/image_raw'.format(self._camera_base_ns), Image)
-
-        ts = message_filters.ApproximateTimeSynchronizer([rgb_sub, depth_sub, depth_info_sub],
-                                                         queue_size=1,
-                                                         slop=10)
-        ts.registerCallback(callback)
-        event.wait(timeout)
-        ts.callbacks.clear()
-        del ts, depth_info_sub, depth_sub, rgb_sub, callback
-
-        if any(self._image_data):
-            return self._image_data
-        else:
+        frames = self._messages_after_now([("depth_registered/camera_info", CameraInfo),
+                                           ("depth_registered/image", Image), ("rgb/image_raw", Image)],
+                                          timeout, max_skew)  # fmt: skip
+        if frames is None:
+            rospy.logwarn("No colour and depth image from {} within {} s".format(self._camera_base_ns, timeout))
             return None, None, None
+        depth_info, depth, rgb = frames
+        return rgb, depth, depth_info
 
     def get_rgb_image_and_info(self, timeout=5.0):
         """
@@ -430,26 +416,44 @@ class Perception(RobotPart):
         :param timeout: seconds to wait for the image
         :return: (sensor_msgs/Image, sensor_msgs/CameraInfo) with the same stamp, or (None, None) when none came in time
         """
+        frames = self._messages_after_now([(RGB_IMAGE_TOPIC, Image), (RGB_CAMERA_INFO_TOPIC, CameraInfo)], timeout)
+        if frames is None:
+            rospy.logwarn("No colour image from {} within {} s".format(self._camera_base_ns, timeout))
+            return None, None
+        return frames
+
+    def _messages_after_now(self, topics, timeout, max_skew=None):
+        """
+        The first set of messages of the camera's topics that belong together, all stamped after this call.
+
+        Example: _messages_after_now([("rgb/image_rect_color", Image), ("rgb/camera_info", CameraInfo)], 5.0)
+            -> (Image, CameraInfo) of the first frame after now
+
+        :param topics: list of (topic under the camera's namespace, message type)
+        :param timeout: seconds to wait
+        :param max_skew: None: the same stamp (TimeSynchronizer); else the seconds they may be apart
+        :return: tuple of the messages in the order of topics, or None when none came in time
+        """
         requested = rospy.Time.now()
         received = []
         event = Event()
 
-        def callback(image, camera_info):
-            if image.header.stamp >= requested and not event.is_set():
-                received.append((image, camera_info))
+        def callback(*messages):
+            if all(m.header.stamp >= requested for m in messages) and not event.is_set():
+                received.append(messages)
                 event.set()
 
-        image_sub = message_filters.Subscriber("{}/{}".format(self._camera_base_ns, RGB_IMAGE_TOPIC), Image)
-        info_sub = message_filters.Subscriber("{}/{}".format(self._camera_base_ns, RGB_CAMERA_INFO_TOPIC), CameraInfo)
-        synchronizer = message_filters.TimeSynchronizer([image_sub, info_sub], queue_size=5)
+        subscribers = [message_filters.Subscriber("{}/{}".format(self._camera_base_ns, topic), message_type)
+                       for topic, message_type in topics]  # fmt: skip
+        if max_skew is None:
+            synchronizer = message_filters.TimeSynchronizer(subscribers, queue_size=5)
+        else:
+            synchronizer = message_filters.ApproximateTimeSynchronizer(subscribers, queue_size=5, slop=max_skew)
         synchronizer.registerCallback(callback)
         event.wait(timeout)
-        image_sub.unregister()
-        info_sub.unregister()
-        if not received:
-            rospy.logwarn("No colour image from {} within {} s".format(self._camera_base_ns, timeout))
-            return None, None
-        return received[0]
+        for subscriber in subscribers:
+            subscriber.unregister()
+        return tuple(received[0]) if received else None
 
     def detect_person_3d(self, rgb, depth, depth_info):
         return self._person_recognition_3d_srv(image_rgb=rgb, image_depth=depth, camera_info_depth=depth_info).people

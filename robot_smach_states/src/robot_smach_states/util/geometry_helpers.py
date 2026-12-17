@@ -113,3 +113,27 @@ def offsetConvexHull(input_ch, offset):
         p_out = kdl.Vector(pf.p)
         out_ch.append(p_out)
     return out_ch
+
+
+def segmentation_area_point(entity, volume=None, height=1.0):
+    """
+    The point in map at which a robot looks to inspect an entity, or one of its volumes.
+
+    Example: segmentation_area_point(cabinet, "shelf3") is the middle of the bottom of shelf 3;
+    segmentation_area_point(cabinet, height=0.5) the middle of the cabinet, above its origin
+
+    :param entity: entity to inspect
+    :param volume: name of the volume to inspect (e.g., 'on_top_of' or 'shelf3'); an unknown volume is the entity
+    :param height: without a volume, where between the bottom (0) and the top (1) of the entity's shape; an entity
+        without a shape (a room, a waypoint) is its origin
+    :return: kdl.Vector in map
+    """
+    if volume in entity.volumes:
+        box = entity.volumes[volume]
+        middle = box.center_point
+        return entity.pose.frame * kdl.Vector(middle.x(), middle.y(), box.min_corner.z())
+    origin = entity.pose.frame.p
+    if not getattr(entity.shape, "has_volume", False):
+        return kdl.Vector(origin)
+    shape = entity.shape
+    return kdl.Vector(origin.x(), origin.y(), origin.z() + shape.z_min + height * (shape.z_max - shape.z_min))

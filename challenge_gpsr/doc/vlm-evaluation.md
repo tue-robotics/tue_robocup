@@ -19,7 +19,7 @@ design and points here. A new model or a new photo set is a new run: add its row
   - *describe*: 139 attribute answers per view (type, category and colour of objects; gesture, pose, clothing colour
     and garment of people);
   - *check*: 120 statements about a subject per view (58 true, 62 false), and 65 about the whole photo (36 true,
-    29 false).
+    29 false). Since 2026-12-06 (P4f, U8) they are yes-or-no questions, converted one-to-one, as check takes them.
 - **Views** (37j):
   - crop: the box with a 10% margin;
   - context: twice the box;
@@ -164,6 +164,25 @@ What it shows:
 - **The detector stays the bottleneck:** ED segmented no coke can, no bowl and no bottle, so they were never described
   (the checks about the whole image still saw the cans and the bowl).
 
+### In simulation after P4f (area 11, 2026-12-12 and 2026-12-13)
+
+The same test and scenario, after the fixes of area 11 (37za-37zc: HERO's inspect pose, the in-view rule, the picture
+age per kind), once with each model. ED segments a different set of objects in each run, so the object counts differ.
+Claude ran before the picture age per kind: its 2 "not in view" were describes that fell back to the camera image.
+
+| What | Claude Sonnet (cloud) | Qwen3.5-4B (local, 4 GB development GPU) |
+|---|---|---|
+| FindPeople, 7 finds (should find / should not) | 7 of 7 | 7 of 7 |
+| The person's 4 attributes | 4 of 4 | 3 of 4 (the white t-shirt in shade: gray) |
+| Checks (9) | 7 right, 1 cannot tell (bowl or plate), 1 not in view (the closet close by) | 5 right, 2 cannot tell (the fridge from 0.5 m, a cereal box like a coke can), 2 wrong (a cup on the table: a coke can; no bowl in the closet) |
+| `(open fridge)` | right (closed) | right (closed) |
+| Object attributes (type, category, colour) | 16 right, 1 cannot tell, 2 not in view | 22 right, 3 cannot tell, 2 wrong (a bottle called hair gel) |
+| Time per request | about 2-3 s | 5.6-18.9 s, median 11.8 s (part of the model on the CPU; HERO2 has 16 GB) |
+
+The local model behaves as Claude does (every path answers, "unknown" when it cannot tell, the people right) and makes
+more mistakes on small or ambiguous objects. Through the action server with the local model: "find the person in a
+t-shirt in the kitchen, then go to them" found her and stopped 0.45 m from her (128 s).
+
 ### Which keypoints make a person's picture (P4f, 2026-12-06)
 
 Since P4f the people recognition passes on (body_parts_pose) only the keypoints at or above its own
@@ -182,6 +201,28 @@ The lowest keypoint probability in these photos is 0.66: the threshold removes n
 person. These people are fully in view; what the threshold is for (a hidden arm guessed with a low probability) is not
 in the photos yet (KNOWN_ISSUES.md #30). A person left with no trusted keypoint gets no picture: robot.vlm answers
 unknown and the ED people plugin logs a warning, so a threshold set too high shows.
+
+The robot cuts the person with the crop margin once, on ED's box: ED's margin already turns the keypoints' box into
+the person's box (the IoU above), so the robot's crop is the one evaluated on the photos (expected box plus margin).
+
+### The robot's own person questions (P4f area 11, 2026-12-12)
+
+Since 37w the robot asks a yes-or-no check per attribute (hero_bringup `vlm_person_questions.md`), in check's own view
+for a subject (the context view). `vlm_photo_eval.py` now asks every labelled person these questions, for every value
+of each attribute's list (`person_check`): yes expected where the labels accept the value. Same photos (4 of one
+person), expected boxes; development laptop (local) and Claude Code (cloud).
+
+| Model | pose | garment | clothing colour | gesture | all (balanced) | median latency |
+|---|---|---|---|---|---|---|
+| Qwen3.5-4B (local) | 1.00 | 0.90 | 0.81 | 0.79 | 0.88 | 2.9 s |
+| Claude Sonnet (cloud) | 1.00 | 1.00 | 0.75 | 1.00 | 0.92 | 2.7 s |
+
+- The colour's yes questions are a label artifact: the photos accept "blue or black" for a dark navy shirt, so both
+  questions expect yes, and both models say yes to one only (no right 36/36 for both).
+- The local model's gesture errors are left/right: "raising their right arm" answered yes when the left is raised (as
+  the research expected, people-search-research.md part 2).
+- The same run, for comparison (describe, crop): Qwen3.5-4B 0.87, Claude 0.91; check (context): 0.96 and 1.00.
+- Still needed: photos with several people (the robot asks about each), to measure the questions where it matters.
 
 ## What this means for decisions
 
@@ -233,5 +274,6 @@ python3 vlm_compare_networks.py --vlm runs/qwen3.5-4b.json            # the netw
 ```
 
 `--report` judges earlier runs against `expected_vlm_answers.yaml` as it is now, so a corrected expected answer needs
-no new run. Set `YOLO_AUTOINSTALL=false` before anything imports ultralytics (the compare script does), or it
+no new run. Runs from before 2026-12-06 asked statements, which have no `question` and drop out of a re-score; the
+statements are kept in `expected_vlm_answers.statements_backup_2026-12-06.yaml` next to it. Set `YOLO_AUTOINSTALL=false` before anything imports ultralytics (the compare script does), or it
 installs packages into the venv.

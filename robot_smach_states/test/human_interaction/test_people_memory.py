@@ -23,7 +23,7 @@ def person(uuid, x, y=0.0, face=""):
 
 class TestPeopleMemory(unittest.TestCase):
     def setUp(self):
-        self.memory = PeopleMemory(gate=0.6, gate_growth=0.1)
+        self.memory = PeopleMemory(gate=0.6, gate_growth=0.1, max_gate=1.2)
 
     def test_someone_near_where_a_person_was_is_that_person_with_what_was_judged(self):
         (anna,) = self.memory.see([person("a1", 2.0)], now=0.0)
@@ -43,6 +43,18 @@ class TestPeopleMemory(unittest.TestCase):
     def test_the_gate_grows_with_the_time_since_the_person_was_seen(self):
         (anna,) = self.memory.see([person("a1", 2.0)], now=0.0)
         self.assertIs(anna, self.memory.see([person("a2", 2.8)], now=5.0)[0])  # 0.6 + 0.1 * 5 = 1.1 m
+
+    def test_the_gate_stops_growing(self):
+        # review r2 F1: long after, a new person near where someone was is someone new (37x: about 0.5-0.8 m)
+        (anna,) = self.memory.see([person("a1", 2.0)], now=0.0)
+        self.assertIsNot(anna, self.memory.see([person("b1", 3.5)], now=30.0)[0])  # 1.5 m: more than the 1.2 m cap
+
+    def test_the_gate_the_search_uses_stops_at_0_8_m(self):
+        # design review: the limit FindPeople ships (PeopleMemory's defaults, 37x), not only a test's own
+        memory = PeopleMemory()
+        (anna,) = memory.see([person("a1", 2.0)], now=0.0)
+        self.assertIs(anna, memory.see([person("a2", 2.75)], now=30.0)[0])  # 0.75 m: within the cap
+        self.assertIsNot(anna, memory.see([person("b1", 3.6)], now=60.0)[0])  # 0.85 m: more than the cap
 
     def test_one_to_one_the_nearest_pairs(self):
         anna, bob = self.memory.see([person("a1", 2.0), person("b1", 3.0)], now=0.0)

@@ -1,6 +1,6 @@
 """
-Perception.get_rgb_image_and_info: the rectified colour image of the camera with its own camera info, taken after the
-call (never an older one: the head may have moved since), or nothing when none comes in time.
+Perception.get_rgb_image_and_info and get_rgb_depth_caminfo: the camera's images of one frame taken after the call
+(never an older one: the head may have moved since), or nothing when none comes in time.
 """
 
 import unittest
@@ -52,6 +52,51 @@ class TestRgbImageAndInfo(unittest.TestCase):
         for frames in ([frame(9)], []):
             self.frames = frames
             self.assertEqual((None, None), self.perception.get_rgb_image_and_info(timeout=0.01))
+
+
+def depth_frame(seconds):
+    """A depth camera info, depth image and colour image stamped at this time, in the order they are subscribed"""
+    info, depth, rgb = CameraInfo(), Image(), Image()
+    info.header.stamp = depth.header.stamp = rgb.header.stamp = rospy.Time(seconds)
+    return info, depth, rgb
+
+
+class TestRgbDepthCaminfo(unittest.TestCase):
+    """KNOWN_ISSUES #31: the colour, depth and camera info of one frame taken after the call, else nothing"""
+
+    def setUp(self):
+        self.perception = Perception.__new__(Perception)  # without the ROS connections of the constructor
+        self.perception._camera_base_ns = "hero/head_rgbd_sensor"
+        self.frames = []
+        synchronizer = mock.Mock()
+        synchronizer.registerCallback.side_effect = lambda callback: [callback(*f) for f in self.frames]
+        for target, mocked in [
+            ("message_filters.Subscriber", mock.Mock()),
+            ("message_filters.ApproximateTimeSynchronizer", mock.Mock(return_value=synchronizer)),
+            ("rospy.Time.now", mock.Mock(return_value=NOW)),
+            ("rospy.logwarn", mock.Mock()),
+            ("rospy.loginfo", mock.Mock()),
+        ]:
+            patcher = mock.patch("robot_skills.perception." + target, mocked)  # fmt: skip
+            setattr(self, target.split(".")[-1], patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def test_the_first_frame_taken_after_the_call(self):
+        self.frames = [depth_frame(9), depth_frame(10.5)]
+        rgb, depth, info = self.perception.get_rgb_depth_caminfo(timeout=0.01)
+        self.assertEqual([rospy.Time(10.5)] * 3, [rgb.header.stamp, depth.header.stamp, info.header.stamp])
+        self.assertEqual(3, self.Subscriber.return_value.unregister.call_count)
+        self.assertEqual(0.1, self.ApproximateTimeSynchronizer.call_args[1]["slop"])  # one frame apart, not 10 s
+
+    def test_a_frame_from_before_the_call_is_nothing(self):
+        self.frames = [depth_frame(9)]
+        self.assertEqual((None, None, None), self.perception.get_rgb_depth_caminfo(timeout=0.01))
+
+    def test_without_a_new_frame_nothing_not_the_frame_of_the_call_before(self):
+        self.frames = [depth_frame(10.5)]
+        self.assertIsNotNone(self.perception.get_rgb_depth_caminfo(timeout=0.01)[0])
+        self.frames = []
+        self.assertEqual((None, None, None), self.perception.get_rgb_depth_caminfo(timeout=0.01))
 
 
 class TestPersonAttributeSources(unittest.TestCase):

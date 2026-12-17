@@ -10,7 +10,9 @@ from collections import namedtuple
 from llm_client import render_prompt
 
 from . import views
-from .answers import OTHER, UNKNOWN, normalise, read_json_object
+from robocup_knowledge.detector_labels import normalize
+
+from .answers import OTHER, UNKNOWN, read_json_object
 
 #: The answer for one attribute: value is a value of the attribute's list, OTHER or UNKNOWN; words say what it is when
 #: the value is OTHER (e.g. AttributeAnswer("other", "red pliers")), and are empty otherwise
@@ -20,16 +22,23 @@ AttributeAnswer = namedtuple("AttributeAnswer", ["value", "words"])
 class DescribeResult(object):
     """The answers of describe: one AttributeAnswer per attribute asked for, and the model's Completion"""
 
-    def __init__(self, answers, completion=None, failure=None):
+    def __init__(self, answers, completion=None, failure=None, out_of_time=False, too_small_to_see=""):
         """
         :param answers: dict attribute -> AttributeAnswer
         :param completion: llm_client Completion of the request (latency, tokens); None when there was none
         :param failure: why the model could not be asked or answered (no picture, no model server); None when it
             answered, also when it answered UNKNOWN
+        :param out_of_time: the request ran out of the time its caller gave (a failure, the caller's time ran out)
+        :param too_small_to_see: set when the subject is too small in the picture to see anything (views.too_small,
+            37t): the model was not asked and every answer is UNKNOWN. This is not a failure: nothing broke, there was
+            just nothing to see. The text says why, e.g. "the subject is 10 pixels across, less than 16". Empty when
+            the model was asked.
         """
         self.answers = answers
         self.completion = completion
         self.failure = failure
+        self.out_of_time = out_of_time
+        self.too_small_to_see = too_small_to_see
 
     @classmethod
     def unknown(cls, attributes, failure):
@@ -38,8 +47,11 @@ class DescribeResult(object):
 
         >>> DescribeResult.unknown({"garment": ["jacket", "shirt"]}, "no picture of person-1")
         DescribeResult(garment=unknown; failed: no picture of person-1)
+
+        :param attributes: dict attribute -> its values; anything else (a wrong call) gives no answers
         """
-        return cls({name: AttributeAnswer(UNKNOWN, "") for name in attributes}, failure=failure)
+        names = attributes if isinstance(attributes, dict) else {}
+        return cls({name: AttributeAnswer(UNKNOWN, "") for name in names}, failure=failure)
 
     def value(self, attribute):
         """
@@ -52,7 +64,10 @@ class DescribeResult(object):
     def __repr__(self):
         answers = ", ".join("{}={}".format(name, a.value if a.value != OTHER else "other ({})".format(a.words))
                             for name, a in self.answers.items())  # fmt: skip
-        return "DescribeResult({}{})".format(answers, "; failed: {}".format(self.failure) if self.failure else "")
+        note = "; failed: {}".format(self.failure) if self.failure else ""
+        if not self.failure and self.too_small_to_see:
+            note = "; {}".format(self.too_small_to_see)
+        return "DescribeResult({}{})".format(answers, note)
 
 
 def describe(
@@ -84,8 +99,8 @@ def describe(
     if view == views.WHOLE:
         raise ValueError("describe is about one subject; the whole view shows none")
     small = views.too_small(config, image, subject_region)
-    if small:
-        return DescribeResult.unknown(attributes, small)
+    if small:  # the picture cannot show enough: an honest unknown, not a failure (37t)
+        return DescribeResult({name: AttributeAnswer(UNKNOWN, "") for name in attributes}, too_small_to_see=small)
     picture = views.make_picture(config, image, view, subject_region, subject)
     completion = job.generate(
         config.describe.instructions,
@@ -172,8 +187,8 @@ AttributeAnswer(value='unknown', words=''))
 
 def _check_attributes(attributes):
     """Raise ValueError unless every attribute has a non-empty list of values, without OTHER or UNKNOWN"""
-    if not attributes:
-        raise ValueError("describe needs at least one attribute")
+    if not isinstance(attributes, dict) or not attributes:
+        raise ValueError("describe needs a dict of at least one attribute and its values, got {!r}".format(attributes))
     for name, values in attributes.items():
         if isinstance(values, str) or not values or not all(isinstance(v, str) for v in values):
             raise ValueError("The values of '{}' must be a non-empty list of words, got {!r}".format(name, values))
@@ -186,12 +201,12 @@ def _attribute_answer(value, words, values):
     words = str(words).strip()
     if value is None or str(value).strip() == "":
         return AttributeAnswer(UNKNOWN, "")
-    normalised = normalise(value)
+    normalised = normalize(str(value))
     if normalised == UNKNOWN:
         return AttributeAnswer(UNKNOWN, "")
     if normalised == OTHER:
         return AttributeAnswer(OTHER, words)
     for allowed in values:
-        if normalise(allowed) == normalised:
+        if normalize(str(allowed)) == normalised:
             return AttributeAnswer(allowed, "")
     return AttributeAnswer(OTHER, words or str(value).strip())

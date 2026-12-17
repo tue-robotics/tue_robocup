@@ -159,7 +159,10 @@ class TestDescribe(unittest.TestCase):
         job = FakeJob("{}")
         result = describe(job, CONFIG, frame(), PERSON, "the person", region(200, 100, 210, 300))  # 10 px wide
         self.assertEqual(({UNKNOWN}, []), ({result.value(n) for n in PERSON}, job.calls))
-        self.assertIn("10 pixels across", result.failure)
+        # 37t: the picture cannot show enough, an honest unknown: no failure, the reason said and logged (too_small_to_see)
+        self.assertEqual((None, ""), (result.failure, result.answers["pose"].words))
+        self.assertIn("10 pixels across", result.too_small_to_see)
+        self.assertIn("10 pixels across", repr(result))
         self.assertEqual(UNKNOWN, describe(job, CONFIG, frame()[:12, :12], PERSON, "the person").value("pose"))
 
     def test_failures_of_the_model_are_raised(self):
@@ -208,7 +211,8 @@ class TestCheck(unittest.TestCase):
     def test_a_subject_too_small_to_see_is_unknown_without_asking(self):
         job = FakeJob("{}")
         result = check(job, CONFIG, frame(), "is the cup red?", "the cup", region(200, 100, 205, 105))
-        self.assertEqual((UNKNOWN, []), (result.answer, job.calls))
+        self.assertEqual((UNKNOWN, [], None), (result.answer, job.calls, result.failure))  # 37t: honest, no failure
+        self.assertIn("pixels across", result.seen)
 
 
 class TestViews(unittest.TestCase):
@@ -224,7 +228,7 @@ class TestViews(unittest.TestCase):
 
     def test_crop_is_the_region_with_a_margin_enlarged(self):
         # region 80 x 200, margin 10 % (8 and 20 px) -> 96 x 240, enlarged to a long side of 448
-        self.assertEqual((448, 179), decoded(make_picture(CONFIG, frame(), CROP, BOX)).shape[:2])
+        self.assertEqual((448, 179), decoded(make_picture(CONFIG, frame(), CROP, BOX, "the person")).shape[:2])
 
     def test_context_is_twice_the_region_and_keeps_the_subject_in_the_middle_at_the_edge(self):
         at_the_edge = region(0, 100, 80, 300)
@@ -234,7 +238,7 @@ class TestViews(unittest.TestCase):
         self.assertEqual(BLUE, tuple(int(c) for c in cut[200, 80]))  # the subject in the middle
 
     def test_marked_draws_a_cyan_box_on_the_whole_image(self):
-        picture = decoded(make_picture(CONFIG, frame(), MARKED, BOX))
+        picture = decoded(make_picture(CONFIG, frame(), MARKED, BOX, "the person"))
         self.assertEqual((480, 640), picture.shape[:2])
         b, g, r = picture[BOX.y_offset + 1, BOX.x_offset + BOX.width // 2].astype(int)
         self.assertTrue(b > 200 and g > 200 and r < 60, (b, g, r))
@@ -247,13 +251,17 @@ class TestViews(unittest.TestCase):
         """A13: make_picture's CONTEXT, not only cut_around; a narrow region tells the two cuts apart: 40 x 200 ->
         context 80 x 400 and crop 56 x 240 (10 %, at least 8 px), both enlarged to a long side of 448"""
         narrow = region(200, 100, 240, 300)
-        self.assertEqual((448, 90), decoded(make_picture(CONFIG, frame(narrow), CONTEXT, narrow)).shape[:2])
-        self.assertEqual((448, 105), decoded(make_picture(CONFIG, frame(narrow), CROP, narrow)).shape[:2])
+        self.assertEqual(
+            (448, 90), decoded(make_picture(CONFIG, frame(narrow), CONTEXT, narrow, "the person")).shape[:2]
+        )
+        self.assertEqual((448, 105), decoded(make_picture(CONFIG, frame(narrow), CROP, narrow, "the person")).shape[:2])
 
     def test_a_small_picture_is_enlarged_in_every_view(self):
         small = np.full((100, 200, 3), 128, np.uint8)
         self.assertEqual((224, 448), decoded(make_picture(CONFIG, small, WHOLE)).shape[:2])
-        self.assertEqual((224, 448), decoded(make_picture(CONFIG, small, MARKED, region(50, 20, 150, 80))).shape[:2])
+        self.assertEqual(
+            (224, 448), decoded(make_picture(CONFIG, small, MARKED, region(50, 20, 150, 80), "the person")).shape[:2]
+        )
 
     def test_a_region_of_less_than_a_pixel_is_not_shown(self):
         """A13: 1 cm at 50 m is a tenth of a pixel: nothing left in whole pixels"""
@@ -261,7 +269,20 @@ class TestViews(unittest.TestCase):
         from robot_skills.vlm.projection import box_corners, project_box
 
         camera = CameraInfo(width=640, height=480, P=[500, 0, 320, 0, 0, 500, 240, 0, 0, 0, 1, 0])
-        self.assertIsNone(project_box(box_corners(-0.005, 0.005, -0.005, 0.005, 50.0, 50.01), camera))
+        self.assertIsNone(project_box(box_corners(-0.005, 0.005, -0.005, 0.005, 50.0, 50.01), camera, 0.5))
+
+    def test_furniture_larger_than_the_view_is_in_view_when_it_fills_it(self):
+        """area 11 simulation: the dinner table 1.3 m away had 50-62% of its box in the image (checks flaky "not in
+        view"), the fridge 48% while it filled 66% of the image"""
+        from sensor_msgs.msg import CameraInfo
+        from robot_skills.vlm.projection import box_corners, project_box
+
+        camera = CameraInfo(width=640, height=480, P=[500, 0, 320, 0, 0, 500, 240, 0, 0, 0, 1, 0])
+        table = box_corners(-1.2, 1.2, -0.2, 1.4, 1.0, 2.6)  # 23% of its box in the image, 71% of the image
+        r = project_box(table, camera, 0.5)
+        self.assertEqual((0, 140, 640, 340), (r.x_offset, r.y_offset, r.width, r.height))  # the bottom it fills
+        aside = box_corners(0.6, 3.0, -0.9, 0.9, 1.0, 1.2)  # 3% of its box in the image, 11% of the image
+        self.assertIsNone(project_box(aside, camera, 0.5))
 
     def test_an_image_that_is_the_subject(self):
         picture = make_picture(CONFIG, frame()[100:300, 200:280], CROP, None, "the object")
@@ -271,14 +292,17 @@ class TestViews(unittest.TestCase):
         for view, subject_region in [("zoom", BOX), (CONTEXT, None), (MARKED, None), (CROP, region(700, 10, 800, 20)),
                                      (CROP, region(10, 10, 10, 20))]:  # fmt: skip
             with self.assertRaises(ValueError, msg=(view, subject_region)):
-                make_picture(CONFIG, frame(), view, subject_region)
+                make_picture(CONFIG, frame(), view, subject_region, "the person")
         with self.assertRaises(ValueError):
             make_picture(CONFIG, np.zeros((0, 0, 3), np.uint8), WHOLE)
+        with self.assertRaises(ValueError):  # a view of a subject needs its name
+            make_picture(CONFIG, frame(), CROP, BOX)
 
 
 BRINGUP_FILES = {
     "vlm.yaml": "views: {crop_margin: 0.1, crop_margin_pixels: 8, context_scale: 2.0, mark_colour: [255, 255, 0], "
-                "mark_name: cyan, min_subject_side: 16}\npicture: {min_long_side: 448, jpeg_quality: 90, max_age: 5.0}\n",
+                "mark_name: cyan, min_subject_side: 16, min_visible_part: 0.5}\npicture: {min_long_side: 448, "
+                "jpeg_quality: 90, max_age: {person: 5.0, object: 300.0}, tf_timeout: 0.5}\nsubjects: {person: the person, object: the object}\n",
     "vlm_describe.md": "<!-- for the editors -->\n## instructions\nAnswer {{other}} or {{unknown}}.\n"
                        "## question\n{{where}}\n\nAttributes:\n{{attributes}}\n",
     "vlm_check.md": "## instructions\nSay {{unknown}} when you cannot tell.\n## question\n{{where}}\n\n"
@@ -316,6 +340,22 @@ class TestConfig(unittest.TestCase):
                            ("vlm_views.md", "## crop\nThe picture shows {{subject}}.\n")]:  # fmt: skip
             with self.assertRaises(SettingsError, msg=name):
                 self.load(**{name: text})
+
+    def test_a_picture_age_per_kind_and_inf_for_always(self):
+        ages = {"person": 5.0, "object": float("inf")}
+        config = self.load(**{"vlm.yaml": BRINGUP_FILES["vlm.yaml"].replace("object: 300.0", "object: .inf")})
+        self.assertEqual(ages, config.max_picture_age)
+        for wrong in ("max_age: 5.0", "max_age: {person: 5.0, objects: 300.0}", "max_age: {person: -1, object: 1}"):
+            text = BRINGUP_FILES["vlm.yaml"].replace("max_age: {person: 5.0, object: 300.0}", wrong)
+            with self.assertRaises(SettingsError, msg=wrong):
+                self.load(**{"vlm.yaml": text})
+
+    def test_a_subject_word_for_each_kind(self):
+        # design review: a vlm.yaml without the object's word failed only at the first object question
+        text = BRINGUP_FILES["vlm.yaml"].replace("subjects: {person: the person, object: the object}",
+                                                 "subjects: {person: the person}")  # fmt: skip
+        with self.assertRaisesRegex(SettingsError, "subjects"):
+            self.load(**{"vlm.yaml": text})
 
 
 class TestPersonQuestions(unittest.TestCase):

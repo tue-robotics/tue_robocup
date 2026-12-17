@@ -16,6 +16,6 @@ list for objects), the image from the robot part or a file.
 
 from .answers import NO, OTHER, UNKNOWN, YES, VlmAnswerError, truth
 from .check_tool import CheckResult, check
-from .config import VlmConfig, load_person_questions, load_vlm_config, person_question
+from .config import VlmConfig, fill_person_question, load_person_questions, load_vlm_config
 from .describe_tool import AttributeAnswer, DescribeResult, describe
 from .views import CONTEXT, CROP, MARKED, VIEWS, WHOLE, make_picture, region

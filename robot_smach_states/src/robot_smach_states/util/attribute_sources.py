@@ -35,9 +35,10 @@ FITS = True
 DOES_NOT_FIT = False
 UNCHECKED = None
 
-#: What judge_attributes found: whether the person fits (no attribute DOES_NOT_FIT), the attributes left unchecked, and
-#: what failed in the perception while judging (PerceptionFailed), e.g. ("the VLM: no model server",)
-Judgement = namedtuple("Judgement", ["fits", "unchecked", "failures"], defaults=((),))
+#: What judge_attributes found: whether the person fits (no attribute DOES_NOT_FIT), the attributes left unchecked,
+#: what failed in the perception while judging (PerceptionFailed), e.g. ("the VLM: no model server",), and whether the
+#: caller's time ran out while judging (OutOfTime, 37z)
+Judgement = namedtuple("Judgement", ["fits", "unchecked", "failures", "out_of_time"], defaults=((), False))
 
 
 class PerceptionFailed(Exception):
@@ -53,6 +54,18 @@ class PerceptionFailed(Exception):
         :param verdicts: dict attribute -> verdict the source could still give (the others are unchecked)
         """
         super().__init__(failure)
+        self.verdicts = verdicts or {}
+
+
+class OutOfTime(Exception):
+    """
+    A source could not judge everything within the time its caller gave (e.g. a search at its deadline, 37z): nothing
+    failed, the caller's time ran out. It keeps the verdicts the source could still give.
+    """
+
+    def __init__(self, verdicts=None):
+        """:param verdicts: dict attribute -> verdict the source could still give (the others are unchecked)"""
+        super().__init__("out of time")
         self.verdicts = verdicts or {}
 
 
@@ -106,7 +119,8 @@ class VlmSource(AttributeSource):
     """
     robot.vlm checks each wanted attribute of the person with a yes-or-no question about ED's picture of them (37w), the
     questions at the same time: yes fits, no does not fit, unknown is unchecked; a failed request is unchecked too, and
-    raises PerceptionFailed with the verdicts of the others.
+    raises PerceptionFailed with the verdicts of the others; a request that ran out of the caller's time is unchecked,
+    and raises OutOfTime (the search tells it ran out of time, 37z).
 
     Example: judge(anna, {"garment": "jacket", "gesture": "waving"}) asks "Is the outermost garment on the person's upper
         body a jacket?" and "Is the person waving?" -> {"garment": FITS, "gesture": UNCHECKED}
@@ -126,22 +140,37 @@ class VlmSource(AttributeSource):
         return attribute in self._questions
 
     def judge(self, entity, wanted, timeout=None):
-        """:raises PerceptionFailed: when a request failed (result.failure, also out of time), not for an answer of
-        unknown"""
-        questions = {name: vlm.person_question(self._questions[name], spoken_value(name, value))
-                     for name, value in wanted.items()}  # fmt: skip
+        """
+        :raises PerceptionFailed: when a request failed (result.failure), not for an answer of unknown
+        :raises OutOfTime: when no request failed but one ran out of the given time (result.out_of_time)
+        """
+        questions = {name: person_check_question(self._questions, name, value) for name, value in wanted.items()}
         with ThreadPoolExecutor(max_workers=len(questions)) as pool:
             answers = dict(zip(questions, pool.map(self._check(entity, timeout), questions.values())))
         verdicts = {name: vlm.truth(answer.answer) for name, answer in answers.items()}  # yes FITS, unknown UNCHECKED
-        failures = sorted({answer.failure for answer in answers.values() if answer.failure})
+        failures = sorted({answer.failure for answer in answers.values() if answer.failure and not answer.out_of_time})
         if failures:
             raise PerceptionFailed("the VLM: {}".format("; ".join(failures)), verdicts)
+        if any(answer.out_of_time for answer in answers.values()):
+            raise OutOfTime(verdicts)
         return verdicts
 
     def _check(self, entity, timeout):
         """A function that asks robot.vlm one question about the person, as they were seen"""
-        return lambda question: self._robot.vlm.check(question, entity, "the person", timeout=timeout,
-                                                      recent_picture=True)  # fmt: skip
+        return lambda question: self._robot.vlm.check(question, entity, timeout=timeout, recent_picture=True)
+
+
+def person_check_question(questions, attribute, value):
+    """
+    The robot's yes-or-no question whether a person has an attribute value (37w), as VlmSource asks it and the photo
+    evaluation measures it.
+
+    >>> person_check_question({"gesture": "Is the person {{value}}?"}, "gesture", "raising_left_arm")
+    'Is the person raising their left arm?'
+
+    :param questions: dict attribute -> question template with {{value}} (robot.vlm.person_questions)
+    """
+    return vlm.fill_person_question(questions[attribute], spoken_value(attribute, value))
 
 
 def _vlm_source(robot):
@@ -176,7 +205,7 @@ def judge_attributes(entity, attributes, sources, timeout=None):
     :param sources: dict attribute -> AttributeSource
     :param timeout: seconds each source may take; None for their own defaults
     :return: Judgement; a source that raised PerceptionFailed leaves the attributes it could not judge unchecked,
-        with what failed
+        with what failed; one that raised OutOfTime leaves them unchecked, and the judgement out_of_time
     """
     unchecked, by_source = [], {}
     for name, value in (attributes or {}).items():
@@ -187,19 +216,22 @@ def judge_attributes(entity, attributes, sources, timeout=None):
             unchecked.append(name)
         else:
             by_source.setdefault(id(source), (source, {}))[1][name] = value
-    fits, failures = True, []
+    fits, failures, out_of_time = True, [], False
     for source, wanted in by_source.values():
         try:
             verdicts = source.judge(entity, wanted, timeout=timeout)
-        except PerceptionFailed as e:
+        except (PerceptionFailed, OutOfTime) as e:
             verdicts = {name: e.verdicts.get(name, UNCHECKED) for name in wanted}
-            failures.append(str(e))
+            if isinstance(e, OutOfTime):
+                out_of_time = True
+            else:
+                failures.append(str(e))
         for name, verdict in verdicts.items():
             if verdict is UNCHECKED:
                 unchecked.append(name)
             elif not verdict:
                 fits = False
-    return Judgement(fits, sorted(unchecked), tuple(failures))
+    return Judgement(fits, sorted(unchecked), tuple(failures), out_of_time)
 
 
 def unjudgeable_attributes(attributes, sources):

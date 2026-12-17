@@ -149,18 +149,35 @@ def spoken_name(entity, knowledge):
     ...                             location_rooms=[])
     >>> spoken_name(SimpleNamespace(uuid="kitchen_cabinet", etype="furniture"), knowledge)
     'kitchen cabinet'
+    >>> spoken_name("kitchen_cabinet", knowledge)  # a place by its id, e.g. one a search looked at
+    'kitchen cabinet'
 
-    :param entity: ed Entity
+    :param entity: ed Entity, or the id of a place (furniture, a room)
     :param knowledge: the environment's robocup_knowledge
     :return: the name, underscores as spaces, or None
     """
     names = (set(knowledge.object_names) | set(knowledge.object_categories) | set(knowledge.location_names)
              | set(knowledge.location_rooms))  # fmt: skip
-    uuid = getattr(entity, "uuid", None) or ""
-    for candidate in (getattr(entity, "etype", None), uuid, re.sub(r"-\d+$", "", uuid)):
+    etype, uuid = (None, entity) if isinstance(entity, str) else (getattr(entity, "etype", None),
+                                                                   getattr(entity, "uuid", None) or "")
+    for candidate in (etype, uuid, re.sub(r"-\d+$", "", uuid)):
         if candidate and candidate in names:
             return candidate.replace("_", " ")
     return None
+
+
+def spoken_place(place, knowledge):
+    """
+    A place as the robot says it: its spoken_name, else its id with underscores as spaces (a place the planner or a
+    search named is said even when the environment does not know it).
+
+    >>> from types import SimpleNamespace
+    >>> knowledge = SimpleNamespace(object_names=[], object_categories=[], location_names=["dinner_table"],
+    ...                             location_rooms=[])
+    >>> spoken_place("dinner_table", knowledge), spoken_place("side_table_3", knowledge)
+    ('dinner table', 'side table 3')
+    """
+    return spoken_name(place, knowledge) or str(place).replace("_", " ")
 
 
 #: The colours a description can name, of a person's clothes or of an object (one list for both; the rulebook's colours
@@ -250,6 +267,18 @@ def spoken_value(attribute, value):
     return str(value).replace("_", "-")
 
 
+def with_article(noun):
+    """
+    A noun as said with "a" or "an" in front, by its first letter.
+
+    >>> with_article("apple"), with_article("coke"), with_article("orange jacket")
+    ('an apple', 'a coke', 'an orange jacket')
+
+    :param noun: what is said, e.g. an object's type
+    """
+    return ("an " if noun[:1].lower() in "aeiou" else "a ") + noun
+
+
 def described_person(attributes):
     """
     The person a description asks for, as the robot says it, e.g. when it asks someone "is that you?".
@@ -264,7 +293,7 @@ def described_person(attributes):
     clothes = " ".join(spoken_value(name, attributes[name]) for name in ("clothing_color", "garment")
                        if attributes.get(name))  # fmt: skip
     if attributes.get("garment"):
-        clothes = ("an " if clothes[0] in "aeiou" else "a ") + clothes
+        clothes = with_article(clothes)
     doing = [spoken_value(name, attributes[name]) for name in ("pose", "gesture") if attributes.get(name)]
     return "the person" + (" wearing " + clothes if clothes else "") + (" who is " + " and ".join(doing) if doing else "")
 

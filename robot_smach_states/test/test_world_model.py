@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 import PyKDL as kdl
 import rospy
 
@@ -154,13 +155,18 @@ class TestSegmentObjects(unittest.TestCase):
 class TestLookAtSegmentationArea(unittest.TestCase):
     """How look_at_segmentation_area aims the head (pinned before P4f reuses it for the facts)"""
 
+    @staticmethod
+    def cabinet_entity():
+        """A cabinet 1.5 m high at (2, 1), turned a quarter to the left, with a shelf 0.8-1.2 m high"""
+        shelf = BoxVolume(kdl.Vector(0.2, -0.4, 0.8), kdl.Vector(0.6, 0.4, 1.2))
+        pose = kdl.Frame(kdl.Rotation.RPY(0, 0, 1.5708), kdl.Vector(2, 1, 0))
+        hull = [kdl.Vector(-0.3, -0.2, 0), kdl.Vector(0.3, -0.2, 0), kdl.Vector(0.3, 0.2, 0)]
+        return Entity("cabinet", "cabinet", "map", pose, RightPrism(hull, 0.0, 1.5), {"shelf": shelf}, [],
+                      rospy.Time(5))
+
     def setUp(self):
         self.robot = Mockbot()
-        shelf = BoxVolume(kdl.Vector(0.2, -0.4, 0.8), kdl.Vector(0.6, 0.4, 1.2))
-        pose = kdl.Frame(kdl.Rotation.RPY(0, 0, 1.5708), kdl.Vector(2, 1, 0))  # turned a quarter to the left
-        hull = [kdl.Vector(-0.3, -0.2, 0), kdl.Vector(0.3, -0.2, 0), kdl.Vector(0.3, 0.2, 0)]
-        self.cabinet = Entity("cabinet", "cabinet", "map", pose, RightPrism(hull, 0.0, 1.5), {"shelf": shelf}, [],
-                              rospy.Time(5))
+        self.cabinet = self.cabinet_entity()
 
     def looked_at(self):
         """Where the head was last aimed: [x, y, z], the frame, and the call's keyword arguments"""
@@ -186,10 +192,42 @@ class TestLookAtSegmentationArea(unittest.TestCase):
         look_at_segmentation_area(self.robot, self.cabinet, height=0.5)  # the facts: the middle (P4f)
         self.assertEqual([2.0, 1.0, 0.75], self.looked_at()[0])
 
+    def test_the_robot_poses_for_the_point_before_it_looks(self):
+        """area 11: HERO's head was not raised for a high area (only AMIGO's, by name); now each robot's own pose"""
+        calls = mock.MagicMock()
+        self.robot.move_to_inspect_pose = calls.pose
+        self.robot.head.look_at_point = calls.look
+        look_at_segmentation_area(self.robot, self.cabinet, "shelf")
+        self.assertEqual(["pose", "look"], [name for name, _, _ in calls.mock_calls])
+        (posed,), _ = calls.pose.call_args
+        (looked,), _ = calls.look.call_args
+        self.assertEqual(posed, looked.vector)
+
     def test_an_entity_without_a_shape_is_looked_at_at_its_origin(self):
         room = Entity("kitchen", "room", "map", kdl.Frame(kdl.Vector(5, 3, 0)), Shape(), {}, [], rospy.Time(5))
         look_at_segmentation_area(self.robot, room)  # it raised NotImplementedError on the empty shape
         self.assertEqual([5.0, 3.0, 0.0], self.looked_at()[0])
+
+
+class TestInspectPosesOnce(unittest.TestCase):
+    """Inspect poses the robot once per area: the look does it (design review: RISE posed for the same point first)"""
+
+    def test_inspect_goes_from_the_drive_to_the_look(self):
+        from robot_smach_states.world_model.world_model import Inspect
+
+        cabinet = TestLookAtSegmentationArea.cabinet_entity()
+        for navigation_area in ("in_front_of", ""):
+            machine = Inspect(Mockbot(), ds.Designator(cabinet), navigation_area=navigation_area)
+            self.assertNotIn("RISE", machine.get_children())
+            self.assertEqual("SEGMENT", machine._transitions["NAVIGATE_TO_INSPECT"]["arrived"])
+
+    def test_the_look_poses_the_robot_once_for_the_point_it_looks_at(self):
+        robot = Mockbot()
+        robot.move_to_inspect_pose = mock.MagicMock(return_value=True)
+        look_at_segmentation_area(robot, TestLookAtSegmentationArea.cabinet_entity(), "shelf")
+        (point,), _ = robot.move_to_inspect_pose.call_args
+        self.assertEqual((1, [2.0, 1.4, 0.8]), (robot.move_to_inspect_pose.call_count,
+                                                [round(v, 3) for v in (point.x(), point.y(), point.z())]))
 
 
 if __name__ == '__main__':

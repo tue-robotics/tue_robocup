@@ -6,7 +6,9 @@ Check): YES, NO or UNKNOWN (the picture does not show enough to tell), with what
 from llm_client import render_prompt
 
 from . import views
-from .answers import NO, UNKNOWN, YES, VlmAnswerError, normalise, read_json_object
+from robocup_knowledge.detector_labels import normalize
+
+from .answers import NO, UNKNOWN, YES, VlmAnswerError, read_json_object
 
 #: The answers of a check
 CHECK_ANSWERS = (YES, NO, UNKNOWN)
@@ -15,17 +17,19 @@ CHECK_ANSWERS = (YES, NO, UNKNOWN)
 class CheckResult(object):
     """The answer of check: YES, NO or UNKNOWN, what the model saw, and the model's Completion"""
 
-    def __init__(self, answer, seen="", completion=None, failure=None):
+    def __init__(self, answer, seen="", completion=None, failure=None, out_of_time=False):
         """
         :param answer: YES, NO or UNKNOWN
         :param seen: what the model saw that decided it, in a sentence
         :param completion: llm_client Completion of the request; None when there was none
         :param failure: why the model could not be asked or answered; None when it answered, also UNKNOWN
+        :param out_of_time: the request ran out of the time its caller gave (a failure, the caller's time ran out)
         """
         self.answer = answer
         self.seen = seen
         self.completion = completion
         self.failure = failure
+        self.out_of_time = out_of_time
 
     @classmethod
     def unknown(cls, failure):
@@ -70,9 +74,9 @@ def check(job, config, image, question, subject=None, subject_region=None, view=
     if view is None:
         view = views.CONTEXT if subject_region is not None else views.WHOLE
     small = views.too_small(config, image, subject_region) if subject_region is not None else None
-    if small:
-        return CheckResult.unknown(small)
-    picture = views.make_picture(config, image, view, subject_region, subject or "the subject")
+    if small:  # the picture cannot show enough: an honest unknown, not a failure (37t)
+        return CheckResult(UNKNOWN, small)
+    picture = views.make_picture(config, image, view, subject_region, subject)
     completion = job.generate(
         config.check.instructions,
         [{"role": "user", "content": check_question(config, question.strip(), picture.where)}],
@@ -126,7 +130,7 @@ def read_check_answer(text):
     """
     answer = read_json_object(text)
     given = answer.get("answer")
-    value = {True: YES, False: NO}.get(given) if isinstance(given, bool) else normalise(given or "")
+    value = {True: YES, False: NO}.get(given) if isinstance(given, bool) else normalize(str(given or ""))
     value = {"true": YES, "false": NO}.get(value, value)
     if value not in CHECK_ANSWERS:
         raise VlmAnswerError("A check must answer yes, no or unknown, got {!r}".format(given))

@@ -38,8 +38,14 @@ VlmConfig = namedtuple(
         "min_long_side",
         "jpeg_quality",
         "max_picture_age",
+        "min_visible_part",
+        "tf_timeout",
+        "subjects",
     ],
 )
+
+#: The kinds of subject the robot describes, each with its own picture age and words (vlm.yaml)
+SUBJECT_KINDS = ("person", "object")
 
 #: The placeholders each template may use
 DESCRIBE_QUESTION_VALUES = ("where", "attributes")
@@ -77,7 +83,10 @@ def load_vlm_config(environ=None):
             min_subject_side=int(views["min_subject_side"]),
             min_long_side=int(picture["min_long_side"]),
             jpeg_quality=int(picture["jpeg_quality"]),
-            max_picture_age=float(picture["max_age"]),
+            max_picture_age=_picture_ages(picture["max_age"]),
+            min_visible_part=float(views["min_visible_part"]),
+            tf_timeout=float(picture["tf_timeout"]),
+            subjects=_per_kind(settings["subjects"], "subjects", str),
         )
     except (KeyError, TypeError, ValueError) as e:
         raise SettingsError("{} lacks or has a wrong setting: {}".format(SETTINGS_FILE, e))
@@ -103,14 +112,43 @@ def load_person_questions(attributes, environ=None):
     return {attribute: questions[attribute] for attribute in attributes}
 
 
-def person_question(template, value):
+def fill_person_question(template, value):
     """
     A question of load_person_questions with the wanted value filled in.
 
-    >>> person_question("Is the person {{value}}?", "raising their left arm")
+    >>> fill_person_question("Is the person {{value}}?", "raising their left arm")
     'Is the person raising their left arm?'
     """
     return render_prompt(template, {"value": value})
+
+
+def _per_kind(values, name, convert):
+    """
+    A setting with one value per kind of subject (SUBJECT_KINDS), each converted.
+
+    >>> _per_kind({"person": "the person", "object": "the object"}, "subjects", str)
+    {'person': 'the person', 'object': 'the object'}
+
+    :raises ValueError: a kind missing or another kind
+    """
+    if not isinstance(values, dict) or set(values) != set(SUBJECT_KINDS):
+        raise ValueError("{} needs a value for each of {}, has {!r}".format(name, SUBJECT_KINDS, values))
+    return {kind: convert(values[kind]) for kind in SUBJECT_KINDS}
+
+
+def _picture_ages(ages):
+    """
+    How long ED's picture of a person and of an object counts, in seconds (vlm.yaml picture.max_age); .inf: always.
+
+    >>> _picture_ages({"person": 5, "object": float("inf")})
+    {'person': 5.0, 'object': inf}
+
+    :raises ValueError: a kind missing, another kind, or a negative age
+    """
+    ages = _per_kind(ages, "picture.max_age", float)
+    if min(ages.values()) < 0:
+        raise ValueError("picture.max_age cannot be negative: {}".format(ages))
+    return ages
 
 
 def _prompt(text, name, question_values):

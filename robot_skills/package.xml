@@ -40,6 +40,7 @@
   <depend>python3-numpy</depend>
   <depend>python3-opencv</depend>
   <depend>python3-rospkg</depend>
+  <exec_depend>robocup_knowledge</exec_depend>
   <depend>rgbd_msgs</depend>
   <depend>rospy</depend>
   <depend>sensor_msgs</depend>

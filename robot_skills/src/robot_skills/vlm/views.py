@@ -4,7 +4,8 @@ sensor_msgs/RegionOfInterest, as everywhere in the robot's perception.
 
 The views; which one fits a use is measured with the photo evaluation (vlm-evaluation.md), not assumed. The numbers
 are describe's accuracy and check's balanced accuracy on our photos at the robot's resolution, for the robot's model
-(Qwen3.5-4B) and Claude, measured 2026-12-03 (check still with statements; rerun with questions in P4f area 11):
+(Qwen3.5-4B) and Claude, measured 2026-12-03 with check asking statements. The rerun with questions (P4f area 11,
+2026-12-12) gave the 4B describe 0.87 with CROP and check 0.95-0.96 in every view (vlm-evaluation.md):
 
 - CROP: the subject's region with a small margin. The model's image encoder spends its patches on the subject:
   describe's view, the best for describe (describe 0.83, check 0.95; Claude 0.97, 0.99).
@@ -57,7 +58,7 @@ def region(x_min, y_min, x_max, y_max):
     return RegionOfInterest(x_offset=x_min, y_offset=y_min, width=max(0, x_max - x_min), height=max(0, y_max - y_min))
 
 
-def make_picture(config, image, view, subject_region=None, subject="the subject"):
+def make_picture(config, image, view, subject_region=None, subject=None):
     """
     The picture of one view of a camera image, encoded as JPEG, with a sentence that tells the model where the subject
     is.
@@ -70,10 +71,11 @@ def make_picture(config, image, view, subject_region=None, subject="the subject"
     :param view: CROP, CONTEXT, MARKED or WHOLE
     :param subject_region: the subject's RegionOfInterest in the image; None when the image already shows only the
         subject (an ED measurement image), which allows CROP (the whole image then) and WHOLE
-    :param subject: what the subject is, as the prompt names it, e.g. "the person", "the cabinet"
+    :param subject: what the subject is, as the prompt names it, e.g. "the person", "the cabinet"; needed for every view
+        but WHOLE
     :return: Picture
-    :raises ValueError: for an unknown view, an empty image, a region outside the image, or CONTEXT / MARKED without a
-        region
+    :raises ValueError: for an unknown view, an empty image, a region outside the image, CONTEXT / MARKED without a
+        region, or a view of a subject without its name
     """
     if view not in VIEWS:
         raise ValueError("Unknown view {!r}; the views are {}".format(view, ", ".join(VIEWS)))
@@ -81,6 +83,8 @@ def make_picture(config, image, view, subject_region=None, subject="the subject"
         raise ValueError("A view needs a colour image (height x width x 3)")
     if subject_region is None and view in (CONTEXT, MARKED):
         raise ValueError("The {} view needs the subject's region".format(view))
+    if view != WHOLE and not subject:
+        raise ValueError("The {} view needs the subject's name".format(view))
     if subject_region is not None:
         subject_region = clip_region(subject_region, image.shape[1], image.shape[0])
 

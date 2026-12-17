@@ -5,7 +5,8 @@ robot.vlm: the robot's questions about what it sees, answered by a vision-langua
 Where the picture comes from:
 
 - describe: ED's last measurement of the entity (the whole camera image of that measurement, with where the entity is
-  in it) when it is at most max_picture_age old (vlm.yaml); else the current camera image with the entity's region
+  in it) when it is at most max_picture_age old (vlm.yaml, one age for a person and one for an object); else the
+  current camera image with the entity's region
   projected from its shape (furniture, an old picture);
 - check: the current camera image, with the entity's projected region, or the whole image for a question without an
   entity. A question about an entity that cannot be shown (out of view, no shape) is answered UNKNOWN, never about the
@@ -38,8 +39,6 @@ from robot_skills.vlm.projection import box_corners, project_box
 
 #: llm_client's job for the VLM (llm_client.yaml)
 VLM_JOB = "vlm"
-#: Seconds to wait for a transform of the camera image's time
-TF_TIMEOUT = 0.5
 
 
 class CannotAsk(Exception):
@@ -64,7 +63,7 @@ class Vlm(RobotPart):
         :param tf_buffer: tf2_ros Buffer
         :param perception: the robot's Perception part (camera images)
         :param ed: the robot's ED part (entities and their pictures)
-        :param job: the model, anything with llm_client Job's generate; default llm_client.for_job("vlm")
+        :param job: the model, anything with llm_client Job's generate and timeout; default llm_client.for_job("vlm")
         :param config: vlm.VlmConfig, the prompts and picture settings; default vlm.load_vlm_config() (the bringup's)
         Both defaults are made at the first question, so that a missing file shows when the VLM is used, not when the
         robot starts.
@@ -90,8 +89,8 @@ class Vlm(RobotPart):
         :param attributes: dict attribute -> its values (person_attributes_to_describe(),
             object_attributes_to_describe())
         :param meanings: dict attribute -> what it means (PERSON_ATTRIBUTE_MEANINGS); None for none
-        :param subject: what the entity is, as the prompt names it; default "the person" or "the object" (never its
-            type: that would tell the model the answer)
+        :param subject: what the entity is, as the prompt names it; default the robot's name for a person or an object
+            (vlm.yaml subjects: never its type, which would tell the model the answer)
         :param timeout: seconds for the answer; default the job's
         :return: vlm.DescribeResult with an answer for every attribute; all UNKNOWN with `failure` when it could not ask
         """
@@ -99,12 +98,12 @@ class Vlm(RobotPart):
         def ask():
             job, config = self._setup()
             image, subject_region = self._entity_picture(entity, config)
-            name = subject or ("the person" if _is_person(entity) else "the object")
+            name = subject or config.subjects[subject_kind(entity)]
             return vlm.describe(job, config, image, attributes, name, subject_region, meanings=meanings,
                                 timeout=timeout)  # fmt: skip
 
         return self._ask("describe {}".format(getattr(entity, "uuid", entity)), ask,
-                         lambda failure: vlm.DescribeResult.unknown(attributes, failure))  # fmt: skip
+                         lambda failure: vlm.DescribeResult.unknown(attributes, failure), timeout)  # fmt: skip
 
     def check(self, question, entity=None, subject=None, timeout=None, recent_picture=False):
         """
@@ -117,7 +116,8 @@ class Vlm(RobotPart):
         :param question: a closed question, e.g. "is the cabinet open?"
         :param entity: ed Entity the question is about; None for the whole image
         :param subject: the entity's name, as the question names it, e.g. "the cabinet" (spoken_name); needed with an
-            entity: without it the call is wrong (UNKNOWN, logged as an error)
+            entity other than a person (a person is named as describe names them): without it the call is wrong
+            (UNKNOWN, logged as an error)
         :param timeout: seconds for the answer; default the job's
         :param recent_picture: ask about ED's recent picture of the entity, as describe does (a person of the latest
             detection), instead of the current camera image
@@ -125,28 +125,38 @@ class Vlm(RobotPart):
         """
 
         def ask():
-            if entity is not None and not subject:
+            if entity is not None and not subject and not is_person(entity):
                 raise ValueError("a question about {} needs its name (subject), e.g. from spoken_name".format(
                     getattr(entity, "uuid", entity)))  # fmt: skip
             job, config = self._setup()
+            name = subject or (config.subjects[subject_kind(entity)] if entity is not None else None)
             if recent_picture and entity is not None:
                 image, subject_region = self._entity_picture(entity, config)
             else:
-                image, subject_region = self._camera_picture(entity)
-            return vlm.check(job, config, image, question, subject, subject_region, timeout=timeout)
+                image, subject_region = self._camera_picture(config, entity)
+            return vlm.check(job, config, image, question, name, subject_region, timeout=timeout)
 
-        return self._ask("check '{}'".format(question), ask, vlm.CheckResult.unknown)
+        return self._ask("check '{}'".format(question), ask, vlm.CheckResult.unknown, timeout)
 
-    def _ask(self, what, ask, unknown):
-        """The answer of ask(), or unknown(failure) when it fails: never an exception into a skill"""
+    def _ask(self, what, ask, unknown, timeout=None):
+        """
+        The answer of ask(), or unknown(failure) when it fails: never an exception into a skill. A request cut by the
+        caller's timeout, shorter than the job's own, is out_of_time (the caller's time ran out, e.g. a search at its
+        deadline) and leaves the part operational; a model that cannot answer otherwise (also within the job's own
+        time) makes it not operational until it answers again.
+        """
         try:
             result = ask()
         except CannotAsk as e:
             return self._failed(unknown, what, e, rospy.logwarn)
         except BackendError as e:
-            if e.unavailable:
+            own_timeout = self._job.timeout if self._job is not None else None
+            out_of_time = e.timed_out and None not in (timeout, own_timeout) and timeout < own_timeout
+            if e.unavailable and not out_of_time:
                 self._operational = False
-            return self._failed(unknown, what, e, rospy.logwarn)
+            result = self._failed(unknown, what, e, rospy.logwarn)
+            result.out_of_time = out_of_time
+            return result
         except vlm.VlmAnswerError as e:
             return self._failed(unknown, what, e, rospy.logwarn)
         except ValueError as e:  # arguments the tools refuse: a bug in the caller
@@ -159,6 +169,12 @@ class Vlm(RobotPart):
 
     @staticmethod
     def _failed(unknown, what, failure, log):
+        """
+        The unknown answer of a question that could not be asked or answered, with why, logged.
+
+        Example: _failed(vlm.CheckResult.unknown, "check 'is the door open?'", CannotAsk("no camera image"),
+            rospy.logwarn) -> CheckResult(unknown, ''; failed: no camera image (CannotAsk))
+        """
         failure = "{} ({})".format(failure, type(failure).__name__) if isinstance(failure, Exception) else failure
         log("VLM {}: {}".format(what, failure))
         return unknown(failure)
@@ -194,24 +210,26 @@ class Vlm(RobotPart):
     def _entity_picture(self, entity, config):
         """
         The image to describe an entity from, and its region in it: ED's picture of its last measurement when at most
-        config.max_picture_age old, else the current camera image with the projected region.
+        config.max_picture_age old (the age of its kind: a person moves, an object seldom), else the current camera
+        image with the projected region.
 
         :raises CannotAsk: when there is neither
         """
         info = self._ed.get_entity_info(entity.uuid, GetEntityInfoRequest.WHOLE_IMAGE)  # every view can be cut from it
         picture = bytes(info.measurement_image_unmasked)
+        max_age = config.max_picture_age[subject_kind(entity)]
         age = (rospy.Time.now() - info.measurement_stamp).to_sec() if picture else None
-        if picture and age <= config.max_picture_age:
+        if picture and age <= max_age:
             image = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)
             if image is None:
                 raise CannotAsk("cannot read ED's picture of {} ({} bytes)".format(entity.uuid, len(picture)))
             return image, info.measurement_image_roi
         if not _has_shape(entity):
             raise CannotAsk("ED has no picture of {} of the last {} s, and no shape to find it in the camera image"
-                            .format(entity.uuid, config.max_picture_age))  # fmt: skip
-        return self._camera_picture(entity)
+                            .format(entity.uuid, max_age))  # fmt: skip
+        return self._camera_picture(config, entity)
 
-    def _camera_picture(self, entity=None):
+    def _camera_picture(self, config, entity=None):
         """
         The current camera image, and the entity's region in it (None without an entity).
 
@@ -226,9 +244,9 @@ class Vlm(RobotPart):
         image = self._bridge.imgmsg_to_cv2(image_msg, "bgr8")
         if entity is None:
             return image, None
-        return image, self._projected_region(entity, image_msg.header, camera_info)
+        return image, self._projected_region(config, entity, image_msg.header, camera_info)
 
-    def _projected_region(self, entity, header, camera_info):
+    def _projected_region(self, config, entity, header, camera_info):
         """
         The entity's shape as a region of the camera image (sensor_msgs/RegionOfInterest).
 
@@ -238,7 +256,7 @@ class Vlm(RobotPart):
             raise CannotAsk("{} has no shape to find it in the camera image".format(entity.uuid))
         try:
             stamped = self.tf_buffer.lookup_transform(header.frame_id, entity.pose.header.frame_id, header.stamp,
-                                                      rospy.Duration(TF_TIMEOUT))  # fmt: skip
+                                                      rospy.Duration(config.tf_timeout))  # fmt: skip
         except Exception as e:  # noqa: B902 tf2 lookup, connectivity and extrapolation errors
             raise CannotAsk("no transform to {} from the camera: {}".format(entity.uuid, e))
         to_camera = transform_to_kdl(stamped) * entity.pose.frame
@@ -247,7 +265,7 @@ class Vlm(RobotPart):
             to_camera * kdl.Vector(*corner)
             for corner in box_corners(shape.x_min, shape.x_max, shape.y_min, shape.y_max, shape.z_min, shape.z_max)
         ]
-        subject_region = project_box([(c.x(), c.y(), c.z()) for c in corners], camera_info)
+        subject_region = project_box([(c.x(), c.y(), c.z()) for c in corners], camera_info, config.min_visible_part)
         if subject_region is None:
             raise CannotAsk("{} is not in view of the camera".format(entity.uuid))
         return subject_region
@@ -258,7 +276,15 @@ def _has_shape(entity):
     return getattr(getattr(entity, "shape", None), "has_volume", False)
 
 
-def _is_person(entity):
+def subject_kind(entity):
+    """
+    The kind of subject an entity is, for its picture age and words (vlm.SUBJECT_KINDS): "person" or "object"
+    (furniture too). Example: subject_kind(coke) -> "object"
+    """
+    return "person" if is_person(entity) else "object"
+
+
+def is_person(entity):
     """Whether ED made the entity a person (the people plugin types every person "person")"""
     return entity.etype == "person" or "person" in (getattr(entity, "super_types", None) or [])
 

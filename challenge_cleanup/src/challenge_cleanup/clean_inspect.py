@@ -3,7 +3,6 @@ import smach
 from robot_smach_states.designator_iterator import IterateDesignator
 from robot_smach_states.human_interaction import Say
 from robot_smach_states.navigation import NavigateToSymbolic
-from robot_smach_states.rise import RiseForInspect
 from robot_smach_states.util.designators import EdEntityDesignator, VariableDesignator, ValueByKeyDesignator
 from robot_smach_states.world_model.world_model import SegmentObjects
 from robot_skills.classification_result import ClassificationResult
@@ -53,12 +52,9 @@ class CleanInspect(smach.StateMachine):
             smach.StateMachine.add("SEGMENT_SAY",
                                    Say(robot, "Looking {area} the {entity}", area=segment_area,
                                        entity=location_id_des, block=False),
-                                   transitions={"spoken": "RISE"})
+                                   transitions={"spoken": "SEGMENT"})
 
-            smach.StateMachine.add('RISE', RiseForInspect(robot, e_des, segment_area),
-                                   transitions={'succeeded': 'SEGMENT',
-                                                'failed': 'SEGMENT'})
-
+            # SEGMENT poses the robot for the area and looks at it (look_at_segmentation_area)
             smach.StateMachine.add('SEGMENT', SegmentObjects(robot, e_classifications_des.writeable, e_des,
                                                              segment_area),
                                    transitions={'done': "HANDLE_DETECTED_ENTITIES"})
